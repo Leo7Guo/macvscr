@@ -24,11 +24,20 @@ const path = require('path');
 const PKG = 'macvscr';          // npm package name (== command name)
 const CMD = 'macvscr';
 const LABEL = 'npm.macvscr';
-const BIN = path.join(__dirname, '..', 'binaries', 'macvscr-darwin-arm64');
+// Native binary is architecture-specific: both arm64 and x86_64 are shipped.
+const ARCH = process.arch === 'arm64' ? 'arm64'
+    : process.arch === 'x64' ? 'x64'
+    : null;
+const BIN = ARCH ? path.join(__dirname, '..', 'binaries', `macvscr-darwin-${ARCH}`) : null;
 const AGENT_DIR = path.join(os.homedir(), 'Library', 'LaunchAgents');
 const PLIST = path.join(AGENT_DIR, `${LABEL}.plist`);
 const STABLE_DIR = path.join(os.homedir(), '.macvscr');
-const STABLE_BIN = path.join(STABLE_DIR, 'macvscr');
+// The stable install is a real .app bundle so Finder / Force Quit / Activity
+// Monitor show the custom icon. The LaunchAgent runs the binary inside it.
+const STABLE_APP = path.join(STABLE_DIR, 'macvscr.app');
+const STABLE_BIN = path.join(STABLE_APP, 'Contents', 'MacOS', 'macvscr');
+const LEGACY_BIN = path.join(STABLE_DIR, 'macvscr');   // pre-icon installs
+const APP_ICON = path.join(__dirname, '..', 'Resources', 'AppIcon.icns');
 
 // --- color ---
 const TTY = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -47,6 +56,10 @@ const hint = s => C.dim(s);
 
 if (process.platform !== 'darwin') {
   console.error(`${tag()} ${C.red('macOS only.')}`);
+  process.exit(1);
+}
+if (!BIN) {
+  console.error(`${tag()} ${C.red(`unsupported CPU architecture: ${process.arch}.`)}`);
   process.exit(1);
 }
 if (!fs.existsSync(BIN)) {
@@ -154,6 +167,47 @@ function syncAlias() {
   return { note: ok ? `${rc} (added)` : `(could not write ${rc})`, newlyAdded: ok };
 }
 
+/** Build ~/.macvscr/macvscr.app (menu-bar-only bundle with the custom icon). */
+function makeApp() {
+  const contents = path.join(STABLE_APP, 'Contents');
+  fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
+  fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
+  fs.copyFileSync(BIN, STABLE_BIN);
+  fs.chmodSync(STABLE_BIN, 0o755);
+  if (fs.existsSync(APP_ICON)) {
+    fs.copyFileSync(APP_ICON, path.join(contents, 'Resources', 'AppIcon.icns'));
+  }
+  const info = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="0.0">
+<dict>
+  <key>CFBundleExecutable</key><string>macvscr</string>
+  <key>CFBundleIdentifier</key><string>local.macvscr.app</string>
+  <key>CFBundleName</key><string>macvscr</string>
+  <key>CFBundleDisplayName</key><string>macvscr</string>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${PKG_VERSION()}</string>
+  <key>CFBundleVersion</key><string>${PKG_VERSION()}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+`;
+  fs.writeFileSync(path.join(contents, 'Info.plist'), info);
+  // Force Finder / Launch Services to refresh the icon cache for this path.
+  shOut('touch', [STABLE_APP]);
+}
+
+function PKG_VERSION() {
+  try {
+    return require(path.join(__dirname, '..', 'package.json')).version || '0.5.0';
+  } catch (_) {
+    return '0.5.0';
+  }
+}
+
 function plistXML(daemonBin, args) {
   const progArgs = [daemonBin, ...args].map(a => `      <string>${escapeXML(a)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -202,8 +256,12 @@ function setup(args) {
   console.log(`${tag()} setting up…`);
 
   fs.mkdirSync(STABLE_DIR, { recursive: true });
-  fs.copyFileSync(BIN, STABLE_BIN);
-  fs.chmodSync(STABLE_BIN, 0o755);
+  makeApp();
+  // Remove any pre-icon bare binary from older installs so it can't be
+  // launched accidentally.
+  if (fs.existsSync(LEGACY_BIN)) {
+    try { fs.unlinkSync(LEGACY_BIN); } catch (_) {}
+  }
 
   const { note: aliasNote, newlyAdded: addedAlias } = syncAlias();
 
@@ -211,6 +269,7 @@ function setup(args) {
 
   console.log('');
   console.log(`${tag()} ${C.green('setup complete.')}`);
+  console.log(`  ${hint('app:')}            ${STABLE_APP}`);
   console.log(`  ${hint('daemon binary:')} ${STABLE_BIN}`);
   console.log(`  ${hint('LaunchAgent:')}   ${PLIST} ${hint('(runs at login; restarts on crash)')}`);
   console.log(`  ${hint('shell alias:')}   ${aliasNote}`);

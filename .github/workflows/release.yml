@@ -3,9 +3,9 @@ name: release
 # Publish macvscr to npm on a v* tag, using npm trusted publishing (OIDC).
 #
 # Split into two jobs so each does one thing:
-#   1. build   — compiles the native arm64 binary on a macOS runner and uploads
-#                it as an artifact.
-#   2. publish — downloads the binary onto a minimal Linux runner and publishes
+#   1. build   — compiles native arm64 + x86_64 binaries on a macOS runner and
+#                uploads them as artifacts.
+#   2. publish — downloads the binaries onto a minimal Linux runner and publishes
 #                to npm via Trusted Publishing (OIDC). The publish job mirrors
 #                a known-good trusted-publishing setup (setup-node@v6, node 24,
 #                npm ^11.10.0, registry-url set, id-token: write).
@@ -28,13 +28,24 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build (arm64)
-        run: swift build -c release --arch arm64
+        run: swift build -c release --arch arm64 --scratch-path .build-arm64
 
-      - name: Upload binary artifact
+      - name: Build (x86_64)
+        run: swift build -c release --arch x86_64 --scratch-path .build-x86_64
+
+      - name: Stage binaries
+        run: |
+          mkdir -p artifacts
+          cp .build-arm64/release/macvscr artifacts/macvscr-darwin-arm64
+          cp .build-x86_64/release/macvscr artifacts/macvscr-darwin-x64
+          chmod +x artifacts/macvscr-*
+          ls -lh artifacts/
+
+      - name: Upload binary artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macvscr-binary
-          path: .build/release/macvscr
+          name: macvscr-binaries
+          path: artifacts/
           if-no-files-found: error
 
   publish:
@@ -53,17 +64,18 @@ jobs:
       - name: Install npm with trusted publishing support
         run: npm install -g "npm@^11.10.0"
 
-      - name: Download binary artifact
+      - name: Download binary artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macvscr-binary
+          name: macvscr-binaries
           path: /tmp/macvscr-download/
 
-      - name: Stage binary into the npm package
+      - name: Stage binaries into the npm package
         run: |
           mkdir -p npm/binaries
-          mv /tmp/macvscr-download/macvscr npm/binaries/macvscr-darwin-arm64
-          chmod +x npm/binaries/macvscr-darwin-arm64
+          cp /tmp/macvscr-download/macvscr-darwin-arm64 npm/binaries/
+          cp /tmp/macvscr-download/macvscr-darwin-x64 npm/binaries/
+          chmod +x npm/binaries/macvscr-*
           ls -lh npm/binaries/
 
       - name: Verify package contents

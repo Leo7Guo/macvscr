@@ -20,11 +20,17 @@ final class TrayController: NSObject {
     private let library = PresetLibrary()
     private var manager: PresetManagerWindowController?
 
+    /// Shared state behind the Configuration checkbox menu. Keeps the checkbox
+    /// values and the menu-bar checkmarks in lockstep.
+    private let settings = SettingsModel()
+
     private var logicalWidth: UInt32 = 3440
     private var aspect: Geometry.Aspect = .standard(.w21x9)
     private var hidpi = true
     /// DPI scaling % (only meaningful when `hidpi`); `nil` = 200% (default).
     private var dpiPercent: Int? = nil
+    /// Headless: virtual display becomes main; all other displays are disabled.
+    private var headless = false
 
     /// Last successfully applied (committed) snapshot (drives the checkmarks).
     private var applied: VirtualDisplayConfig?
@@ -48,12 +54,48 @@ final class TrayController: NSObject {
         aspect = Geometry.aspectFrom(width: initial.logicalWidth, height: initial.logicalHeight)
         hidpi = initial.hidpi
         dpiPercent = initial.dpiPercent
+        headless = initial.headless
 
         if display.create(initial) {
             applied = initial
             persist(initial)
         }
         rebuildMenu()
+
+        // Wire the shared settings model. The Configuration checkbox menu calls
+        // these closures; a change immediately flows back to the menu-bar
+        // checkmarks via syncSettings(). Each returns the resulting state so a
+        // failed toggle visually rolls back in the checkbox itself.
+        settings.setHiDPI = { [weak self] value in
+            guard let self, self.hidpi != value else { return }
+            self.hidpi = value
+            // Don't rebuild the menu: the user is clicking a checkbox inside
+            // the currently-open menu, and swapping the menu instance would
+            // dismiss it. The checkbox updates itself; the headline refreshes
+            // the next time the menu opens.
+            self.apply(rebuildMenu: false)
+        }
+        settings.setHeadless = { [weak self] value in
+            guard let self, VirtualDisplay.headlessSupported, self.headless != value else { return }
+            self.headless = value
+            self.apply(rebuildMenu: false)
+        }
+        settings.setLaunchAtLogin = { [weak self] value in
+            guard let self else { return false }
+            let ok = LaunchAtLogin.setEnabled(value)
+            if !ok {
+                let msg = value
+                    ? "Could not enable Launch at Login. Check permissions for ~/Library/LaunchAgents and ~/.macvscr."
+                    : "Could not disable Launch at Login. Check permissions for ~/Library/LaunchAgents."
+                let alert = NSAlert()
+                alert.messageText = msg
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
+            self.syncSettings()
+            return ok
+        }
+        syncSettings()
 
         // Keep the tray in sync with user-managed presets, and expose the live
         // config + apply path to the management window.
@@ -77,6 +119,14 @@ final class TrayController: NSObject {
 
     @objc private func presetsChanged() { rebuildMenu() }
 
+    /// Push the tray's real state into the shared model so an open
+    /// configuration window always reflects reality.
+    private func syncSettings() {
+        settings.refresh(hidpi: hidpi, headless: headless,
+                         launchAtLogin: LaunchAtLogin.isEnabled(),
+                         headlessSupported: VirtualDisplay.headlessSupported)
+    }
+
     // MARK: Menu
 
     private func rebuildMenu() {
@@ -84,7 +134,7 @@ final class TrayController: NSObject {
         menu.autoenablesItems = false
 
         let head = menu.addItem(
-            withTitle: "Active: \(logicalWidth)×\(logicalHeight)\(hidpi ? " " + densitySuffix : "")",
+            withTitle: "Active: \(logicalWidth)×\(logicalHeight)\(hidpi ? " " + densitySuffix : "")\(headless ? "  · Headless" : "")",
             action: nil, keyEquivalent: "")
         head.isEnabled = false
 
@@ -108,23 +158,56 @@ final class TrayController: NSObject {
         let ratios = menu.addItem(withTitle: "Aspect", action: nil, keyEquivalent: "")
         ratios.submenu = ratioSubmenu()
 
-        let hidpiItem = menu.addItem(
-            withTitle: "HiDPI / Retina\(hidpi ? " " + densitySuffix : "")",
-            action: #selector(toggleHiDPI), keyEquivalent: "")
-        hidpiItem.target = self
-        hidpiItem.state = hidpi ? .on : .off
-
         // DPI scaling submenu — only meaningful when HiDPI (Retina) is on.
         if hidpi {
             let dpi = menu.addItem(withTitle: "DPI", action: nil, keyEquivalent: "")
             dpi.submenu = dpiSubmenu()
         }
 
+        // Config: one submenu holding the three switches as live checkboxes in
+        // a custom view. Clicks hit NSButtons, not menu items, so the menu stays
+        // open for repeated tick/untick (see SettingsMenuView).
+        let config = menu.addItem(withTitle: "Config", action: nil, keyEquivalent: "")
+        config.submenu = configurationSubmenu()
+        config.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
 
         statusItem.menu = menu
+    }
+
+    /// Submenu hosting the three checkboxes. The view's handlers forward to the
+    /// shared SettingsModel and return the resulting state for visual rollback.
+    private func configurationSubmenu() -> NSMenu {
+        let m = NSMenu(); m.autoenablesItems = false
+        let view = SettingsMenuView(
+            hidpi: hidpi,
+            headless: headless,
+            launch: LaunchAtLogin.isEnabled(),
+            headlessSupported: VirtualDisplay.headlessSupported)
+
+        view.onHiDPI = { [weak self] value in
+            guard let self else { return !value }
+            self.settings.changeHiDPI(value)
+            return self.hidpi
+        }
+        view.onHeadless = { [weak self] value in
+            guard let self, VirtualDisplay.headlessSupported else { return !value }
+            self.settings.changeHeadless(value)
+            return self.headless
+        }
+        view.onLaunch = { [weak self] value in
+            guard let self else { return !value }
+            let ok = self.settings.changeLaunchAtLogin(value)
+            return ok ? self.settings.launchAtLogin : !value
+        }
+
+        let item = NSMenuItem()
+        item.view = view
+        m.addItem(item)
+        return m
     }
 
     private func presetsSubmenu() -> NSMenu {
@@ -440,8 +523,6 @@ final class TrayController: NSObject {
         apply()
     }
 
-    @objc func toggleHiDPI() { hidpi.toggle(); apply() }
-
     @objc func pickDpi(_ s: NSMenuItem) {
         guard let pct = s.representedObject as? Int else { return }
         // Default behavior = Keep Logical: logical resolution stays; physical
@@ -503,17 +584,19 @@ final class TrayController: NSObject {
 
     // MARK: Apply
 
-    private func apply() {
+    private func apply(rebuildMenu: Bool = true) {
         let cfg = VirtualDisplayConfig(logicalWidth: logicalWidth,
                                        logicalHeight: logicalHeight,
                                        hidpi: hidpi,
                                        dpiPercent: dpiPercent,
-                                       name: "Virtual Display")
+                                       name: "Virtual Display",
+                                       headless: headless)
         if display.reconfigure(cfg) {
             applied = cfg
             persist(cfg)
         }
-        rebuildMenu()
+        if rebuildMenu { self.rebuildMenu() }
+        syncSettings()
     }
 
     // MARK: Preview (10s auto-revert, driven from the management window)
@@ -527,7 +610,8 @@ final class TrayController: NSObject {
                                        logicalHeight: p.logicalHeight,
                                        hidpi: p.hidpi,
                                        dpiPercent: p.dpiPercent,
-                                       name: "Virtual Display")
+                                       name: "Virtual Display",
+                                       headless: headless)
         _ = display.reconfigure(cfg)
         rebuildMenu()
         preview.arm(onExpire: { [weak self] in self?.revertPreview() },

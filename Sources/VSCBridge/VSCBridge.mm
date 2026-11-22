@@ -8,6 +8,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <dlfcn.h>
 
 #pragma mark - Private class declarations
 
@@ -43,6 +44,45 @@
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)d;
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)s;
 @end
+
+#pragma mark - Headless: private display enable/disable SPI
+
+// CGSConfigureDisplayEnabled (exported by CoreGraphics) / SLSConfigureDisplayEnabled
+// (SkyLight) are the same underlying symbol. macOS ships no public header, so we
+// resolve it with dlsym at runtime: if a future OS removes it, we degrade to a
+// clear failure instead of a link error or crash. This is the same call behind
+// BetterDisplay's "Disconnect" and DisplayToggle.
+typedef CGError (*VSCSetDisplayEnabledFn)(CGDisplayConfigRef, CGDirectDisplayID, bool);
+
+static VSCSetDisplayEnabledFn vsc_set_display_enabled_fn(void) {
+    static VSCSetDisplayEnabledFn fn = NULL;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        fn = (VSCSetDisplayEnabledFn)dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled");
+        if (!fn) {
+            void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+            if (sl) fn = (VSCSetDisplayEnabledFn)dlsym(sl, "SLSConfigureDisplayEnabled");
+        }
+    }
+    return fn;
+}
+
+bool vsc_headless_supported(void) {
+    return vsc_set_display_enabled_fn() != NULL;
+}
+
+// Displays we turned off, remembered so we can restore them on demand.
+static CGDirectDisplayID s_disabledIDs[32];
+static int s_disabledCount = 0;
+
+static void vsc_remember_disabled(CGDirectDisplayID id) {
+    if (s_disabledCount >= 32) return;
+    for (int i = 0; i < s_disabledCount; i++) {
+        if (s_disabledIDs[i] == id) return;  // already remembered
+    }
+    s_disabledIDs[s_disabledCount++] = id;
+}
 
 #pragma mark - Helpers
 
@@ -101,16 +141,58 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
     }
     [vd applySettings:s];
 
-    // Headless / Screen-Sharing post-processing: keep the dummy an independent
-    // extended display (not a mirror, not stealing main). Public CoreGraphics C API.
-    uint32_t mainBefore = CGMainDisplayID();
-    CGDisplayConfigRef config = NULL;
-    if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
-        CGConfigureDisplayMirrorOfDisplay(config, vd.displayID, kCGNullDirectDisplay);
-        if (CGMainDisplayID() == vd.displayID && vd.displayID != mainBefore) {
-            CGConfigureDisplayOrigin(config, mainBefore, 0, 0);
+    // macOS does NOT reliably auto-select the HiDPI mode: it frequently picks
+    // the 1x "full" mode instead, so every UI element renders at half size even
+    // though the 2x backing mode exists. Explicitly switch to the mode whose
+    // backing store is 2x its point size. WindowServer registers modes
+    // asynchronously, so poll briefly until it appears.
+    if (s.hiDPI) {
+        uint32_t targetW = (uint32_t)llround(cfg->width / scale);
+        uint32_t targetH = (uint32_t)llround(cfg->height / scale);
+        BOOL switched = NO;
+        for (int attempt = 0; attempt < 40 && !switched; attempt++) {
+            NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+            CFArrayRef allModes = CGDisplayCopyAllDisplayModes(vd.displayID, (__bridge CFDictionaryRef)opts);
+            if (!allModes) { usleep(50000); continue; }
+            CGDisplayModeRef target = NULL;
+            for (CFIndex i = 0; i < CFArrayGetCount(allModes); i++) {
+                CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
+                if (CGDisplayModeGetPixelWidth(m) == cfg->width &&
+                    CGDisplayModeGetPixelHeight(m) == cfg->height &&
+                    CGDisplayModeGetWidth(m) == targetW &&
+                    CGDisplayModeGetHeight(m) == targetH &&
+                    CGDisplayModeIsUsableForDesktopGUI(m)) {
+                    target = m;
+                    break;
+                }
+            }
+            if (target) {
+                CGDisplayConfigRef modeCfg = NULL;
+                if (CGBeginDisplayConfiguration(&modeCfg) == kCGErrorSuccess) {
+                    CGError e1 = CGConfigureDisplayWithDisplayMode(modeCfg, vd.displayID, target, NULL);
+                    CGError e2 = CGCompleteDisplayConfiguration(modeCfg, kCGConfigureForSession);
+                    if (e1 == kCGErrorSuccess && e2 == kCGErrorSuccess) switched = YES;
+                }
+            }
+            CFRelease(allModes);
+            if (!switched) usleep(50000);
         }
-        CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+    }
+
+    // Post-processing. In normal mode keep the dummy an independent extended
+    // display (not a mirror, not stealing main). In headless mode the caller
+    // will explicitly promote this display and disable the others, so skip the
+    // anti-main-steal step here. Public CoreGraphics C API.
+    if (!cfg->headless) {
+        uint32_t mainBefore = CGMainDisplayID();
+        CGDisplayConfigRef config = NULL;
+        if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
+            CGConfigureDisplayMirrorOfDisplay(config, vd.displayID, kCGNullDirectDisplay);
+            if (CGMainDisplayID() == vd.displayID && vd.displayID != mainBefore) {
+                CGConfigureDisplayOrigin(config, mainBefore, 0, 0);
+            }
+            CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+        }
     }
 
     if (outDisplayID) *outDisplayID = vd.displayID;
@@ -137,4 +219,76 @@ uint32_t vsc_display_id(VSCDisplayRef ref) {
     if (!box->bridged) return 0;
     CGVirtualDisplay *vd = (__bridge CGVirtualDisplay *)box->bridged;
     return vd.displayID;
+}
+
+bool vsc_set_main_display(uint32_t displayID) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+    CGDisplayConfigRef config = NULL;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+
+    // The display at the global origin (0,0) is the main display. If another
+    // display currently owns the origin, nudge it left so the target can take
+    // (0,0) without overlapping (same technique Lunar uses).
+    CGDirectDisplayID currentMain = CGMainDisplayID();
+    if (currentMain != 0 && currentMain != displayID) {
+        CGRect mb = CGDisplayBounds(currentMain);
+        CGConfigureDisplayOrigin(config, currentMain,
+                                 (int32_t)(-mb.size.width),
+                                 (int32_t)mb.origin.y);
+    }
+    CGConfigureDisplayOrigin(config, (CGDirectDisplayID)displayID, 0, 0);
+
+    CGError err = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    return err == kCGErrorSuccess;
+}
+
+int vsc_disable_other_displays(uint32_t keepDisplayID) {
+    VSCSetDisplayEnabledFn setEnabled = vsc_set_display_enabled_fn();
+    if (!setEnabled) return 0;  // private SPI unavailable — degrade gracefully
+
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count <= 1) return 0;
+    CGDirectDisplayID *ids = (CGDirectDisplayID *)malloc(sizeof(CGDirectDisplayID) * count);
+    uint32_t online = 0;
+    CGGetOnlineDisplayList(count, ids, &online);
+
+    // Safety: never disable the last usable screen. The kept (virtual) display
+    // must be among the online displays; otherwise abort entirely.
+    BOOL keepIsOnline = NO;
+    for (uint32_t i = 0; i < online; i++) {
+        if (ids[i] == keepDisplayID) { keepIsOnline = YES; break; }
+    }
+    if (!keepIsOnline || online <= 1) { free(ids); return 0; }
+
+    int disabled = 0;
+    CGDisplayConfigRef config = NULL;
+    if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < online; i++) {
+            CGDirectDisplayID d = ids[i];
+            if (d == keepDisplayID || d == kCGNullDirectDisplay) continue;
+            CGError e = setEnabled(config, d, false);
+            if (e == kCGErrorSuccess) {
+                vsc_remember_disabled(d);
+                disabled++;
+            }
+        }
+        CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    }
+    free(ids);
+    return disabled;
+}
+
+void vsc_restore_displays(void) {
+    if (s_disabledCount == 0) return;
+    VSCSetDisplayEnabledFn setEnabled = vsc_set_display_enabled_fn();
+    if (setEnabled) {
+        CGDisplayConfigRef config = NULL;
+        if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
+            for (int i = 0; i < s_disabledCount; i++) {
+                setEnabled(config, s_disabledIDs[i], true);
+            }
+            CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        }
+    }
+    s_disabledCount = 0;
 }
