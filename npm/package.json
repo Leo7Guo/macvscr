@@ -3,8 +3,8 @@
   "version": "0.5.0",
   "description": "macOS menu-bar tool that creates controllable virtual displays — arbitrary resolution, HiDPI, aspect ratio, and iMac presets. Unblocks HiDPI screen-sharing on headless Macs.",
   "scripts": {
-    "build:swift": "swift build -c release --arch arm64 --package-path ..",
-    "build": "npm run build:swift && cp ../.build/release/macvscr binaries/macvscr-darwin-arm64 && npm pack",
+    "build:swift": "swift build -c release --disable-sandbox --package-path ..",
+    "build": "npm run build:swift && node -e \"const f=require('fs');f.mkdirSync('binaries',{recursive:true});f.mkdirSync('Resources',{recursive:true});f.copyFileSync('../.build/release/macvscr','binaries/macvscr-darwin-'+(process.arch==='arm64'?'arm64':'x64'));f.copyFileSync('../Resources/AppIcon.icns','Resources/AppIcon.icns')\" && npm pack",
     "start": "npm run build && node bin/macvscr.js",
     "clean": "rm -f macvscr-*.tgz"
   },
@@ -14,6 +14,7 @@
   "files": [
     "bin/",
     "binaries/",
+    "Resources/",
     "README.md",
     "LICENSE"
   ],
@@ -21,7 +22,8 @@
     "darwin"
   ],
   "cpu": [
-    "arm64"
+    "arm64",
+    "x64"
   ],
   "engines": {
     "node": ">=14"

@@ -1,4 +1,5 @@
 .build/
+.build-*/
 .swiftpm/
 DerivedData/
 *.xcodeproj/
@@ -10,3 +11,7 @@ npm/binaries/
 *.tgz
 *.bak
 .claude/
+.workbuddy/
+# Icon generation scratch + packaged app (regenerate via scripts/)
+.buildiconset/
+dist/

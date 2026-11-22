@@ -12,6 +12,7 @@ struct LiquidGlassButtonModifier: ViewModifier {
     var namespace: Namespace.ID?
 
     func body(content: Content) -> some View {
+#if compiler(>=6.2)
         if #available(macOS 26.0, iOS 26.0, *) {
             // 使用 iOS 26+ 原生的 Liquid Glass API。.glassProminent 与 .glass 是
             // 不同的具体 PrimitiveButtonStyle 类型，不能放进同一个三元表达式，
@@ -26,8 +27,14 @@ struct LiquidGlassButtonModifier: ViewModifier {
             // 降级回退：纯正的 macOS 拟物液态玻璃按钮
             content.buttonStyle(MacGlassButtonStyle(color: tint))
         }
+#else
+        // Xcode 16 / Swift 6.0 (SDK < 26) cannot type-check the native glass
+        // API even behind #available — use the existing fallback unconditionally.
+        content.buttonStyle(MacGlassButtonStyle(color: tint))
+#endif
     }
 
+#if compiler(>=6.2)
     /// Apply the native glass button style (prominent or regular) + tint.
     /// macOS 26+ only — only called from the `if #available(macOS 26.0)` arm.
     @available(macOS 26.0, iOS 26.0, *)
@@ -39,6 +46,7 @@ struct LiquidGlassButtonModifier: ViewModifier {
             content.buttonStyle(.glass).tint(tint ?? .accentColor)
         }
     }
+#endif
 }
 
 /// A vibrancy material with a vertical gradient mask.
@@ -53,6 +61,7 @@ struct ProgressiveGlassBackground: View {
             let solidRatio = (topBleed + geo.size.height) / totalHeight
 
             Group {
+#if compiler(>=6.2)
                 if #available(macOS 26.0, iOS 26.0, *) {
                     Rectangle()
                         .fill(Color.clear)
@@ -61,6 +70,10 @@ struct ProgressiveGlassBackground: View {
                     Rectangle()
                         .fill(.ultraThinMaterial)
                 }
+#else
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+#endif
             }
             .frame(height: totalHeight)
             .mask {
@@ -84,6 +97,7 @@ struct ProgressiveGlassBackground: View {
 extension Shape {
     @ViewBuilder
     func applyStaticGlass(cornerRadius: CGFloat = 0) -> some View {
+#if compiler(>=6.2)
         if #available(macOS 26.0, iOS 26.0, *) {
             // Branch (not ternary): .rect(cornerRadius:) and .rect are
             // different concrete Shape types and can't unify in `some Shape`.
@@ -96,6 +110,9 @@ extension Shape {
         } else {
             self.fill(.regularMaterial)
         }
+#else
+        self.fill(.regularMaterial)
+#endif
     }
 }
 
@@ -263,6 +280,7 @@ struct PresetManagerView: View {
     private var footerBar: some View {
         // 利用 iOS 26 / macOS 26 的 GlassEffectContainer 合并相邻按钮光效
         Group {
+#if compiler(>=6.2)
             if #available(macOS 26.0, iOS 26.0, *) {
                 GlassEffectContainer(spacing: 6) {
                     footerBarButtons
@@ -270,6 +288,9 @@ struct PresetManagerView: View {
             } else {
                 footerBarButtons
             }
+#else
+            footerBarButtons
+#endif
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(.bar)
@@ -406,6 +427,7 @@ private struct PresetDetailView: View {
             }
             Spacer(minLength: 12)
 
+#if compiler(>=6.2)
             if #available(macOS 26.0, iOS 26.0, *) {
                 GlassEffectContainer(spacing: 12) {
                     actionButtonsHStack
@@ -413,6 +435,9 @@ private struct PresetDetailView: View {
             } else {
                 actionButtonsHStack
             }
+#else
+            actionButtonsHStack
+#endif
         }
         .padding(.horizontal, 24)
         .padding(.top, 6)
@@ -860,6 +885,7 @@ private struct EmptyDetail: View {
     var body: some View {
         VStack(spacing: 16) {
             // 在 iOS 26+ 下，对图标进行精致的 Liquid Glass 包装
+#if compiler(>=6.2)
             if #available(macOS 26.0, iOS 26.0, *) {
                 Image(systemName: "tray")
                     .font(.system(size: 44, weight: .light))
@@ -875,6 +901,15 @@ private struct EmptyDetail: View {
                         .ultraThinMaterial,
                         in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             }
+#else
+            Image(systemName: "tray")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.tertiary)
+                .padding(32)
+                .background(
+                    .ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+#endif
 
             Text("No Preset Selected").font(.headline).foregroundStyle(.secondary)
             Text(

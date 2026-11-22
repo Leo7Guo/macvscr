@@ -29,12 +29,17 @@ public enum Presets {
         Preset(key: "imac27",  physicalWidth: 5120, physicalHeight: 2880, hidpi: true,  tail: "· iMac 27\" 5K"),
         Preset(key: "uw3440",  physicalWidth: 3440, physicalHeight: 1440, hidpi: false, tail: "· UW"),
         Preset(key: "uw3840",  physicalWidth: 3840, physicalHeight: 1600, hidpi: false, tail: "· UW"),
+        Preset(key: "sq1200",  physicalWidth: 2400, physicalHeight: 1920, hidpi: true,  tail: "· 5:4"),
+        Preset(key: "sq1000",  physicalWidth: 2000, physicalHeight: 2000, hidpi: true,  tail: "· 1:1"),
+        Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: "· 13\" MacBook"),
+        Preset(key: "portrait1798", physicalWidth: 1798, physicalHeight: 2192, hidpi: true, tail: "· Portrait"),
+        Preset(key: "uw2560",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
     ]
 
     /// Logical pixel widths offered in the "宽度" submenu.
-    public static let widths: [UInt32] = [1920, 2560, 2880, 3008, 3440, 3840, 4480, 5120]
+    public static let widths: [UInt32] = [899, 1000, 1200, 1280, 1920, 2560, 2880, 3008, 3440, 3840, 4480, 5120]
     /// Logical pixel heights offered in the "高度" submenu.
-    public static let heights: [UInt32] = [1080, 1200, 1440, 1600, 2160]
+    public static let heights: [UInt32] = [800, 1080, 1096, 1200, 1440, 1600, 2160]
 
     public static func find(key: String) -> Preset? { all.first { $0.key == key } }
 }

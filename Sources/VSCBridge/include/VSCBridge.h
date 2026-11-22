@@ -20,6 +20,8 @@ typedef struct {
     double     scale;        // backing scale = physical/logical (2.0 = Retina @2x)
     double     ppi;          // pixels per inch, drives sizeInMillimeters
     const char *name;        // UTF-8 display name; encoded identity
+    bool       headless;     // when true, skip the "don't steal main" handling;
+                             // caller then promotes this display and disables others
 } VSCDisplayConfig;
 
 /// Create a virtual display. On success returns a non-NULL handle and, if
@@ -32,6 +34,27 @@ void vsc_destroy(VSCDisplayRef ref);
 
 /// The CGDirectDisplayID of a live display, or 0 if invalid.
 uint32_t vsc_display_id(VSCDisplayRef ref);
+
+// MARK: - Headless mode (opt-in)
+
+/// Whether the private display enable/disable SPI (CGSConfigureDisplayEnabled /
+/// SLSConfigureDisplayEnabled) is available on this macOS. Resolved via dlsym
+/// at runtime, so a missing symbol never causes a link failure or crash.
+bool vsc_headless_supported(void);
+
+/// Promote `displayID` to the main display (menu bar). Moves the current main
+/// display aside so the target can take the global origin (0,0). Public CoreGraphics API.
+bool vsc_set_main_display(uint32_t displayID);
+
+/// Disable every active display except `keepDisplayID`, recording the disabled
+/// IDs so vsc_restore_displays() can bring them back. Uses the private SPI.
+/// Safety: no-op if the private SPI is missing, the display to keep is not
+/// active, or there is only one active display. Returns the number disabled.
+int vsc_disable_other_displays(uint32_t keepDisplayID);
+
+/// Re-enable all displays previously disabled by vsc_disable_other_displays().
+/// Idempotent; safe to call when nothing was disabled.
+void vsc_restore_displays(void);
 
 #ifdef __cplusplus
 }
