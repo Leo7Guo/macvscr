@@ -59,4 +59,23 @@ app.activate(ignoringOtherApps: true)
 let tray = TrayController()
 tray.start(initial: initial)
 
+// launchd sends SIGTERM for restarts. Destroy the virtual display on the way
+// out so the next process is not blocked by a stale registration.
+var signalSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT] {
+    signal(sig, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    source.setEventHandler {
+        tray.shutdown()
+        exit(0)
+    }
+    source.resume()
+    signalSources.append(source)
+}
+NotificationCenter.default.addObserver(
+    forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+) { _ in
+    tray.shutdown()
+}
+
 app.run()  // blocks; the tray drives everything from here

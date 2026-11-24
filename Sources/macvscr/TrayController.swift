@@ -616,7 +616,11 @@ final class TrayController: NSObject {
         apply()
     }
 
-    @objc func quit() { display.destroy(); NSApp.terminate(nil) }
+    @objc func quit() { shutdown(); NSApp.terminate(nil) }
+
+    /// Release the virtual display before the process exits, so a restart does
+    /// not inherit a stale registration (SIGTERM/SIGINT path).
+    func shutdown() { display.shutdown() }
 
     // MARK: Apply
 
