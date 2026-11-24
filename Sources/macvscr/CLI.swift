@@ -11,6 +11,8 @@ public struct CLIOptions {
     public var ratio: String?
     public var hidpi: Bool?
     public var refresh: Double?
+    /// DPI scaling percent (100–400). Only meaningful with HiDPI on.
+    public var dpi: Int?
     public var name: String?
     /// Derive logical geometry from the main physical display (half = @2x).
     public var auto: Bool = false
@@ -40,6 +42,7 @@ public enum CLI {
           \(b("--hidpi / --no-hidpi"))    Retina @2x on/off (default on)
           \(b("--headless / --no-headless"))  make virtual display main + disable others
           \(b("--refresh <Hz>"))          refresh rate (default 60)
+          \(b("--dpi <percent>"))         HiDPI backing scale (100–400, default 200)
           \(b("--name <name>"))           display name prefix
           \(b("-h, --help"))              show this help
 
@@ -82,6 +85,9 @@ public enum CLI {
             case "--refresh":
                 i += 1
                 if i < args.count, let v = Double(args[i]) { o.refresh = v }
+            case "--dpi":
+                i += 1
+                if i < args.count, let v = Int(args[i]), (100...400).contains(v) { o.dpi = v }
             case "--name":
                 i += 1
                 if i < args.count { o.name = args[i] }
