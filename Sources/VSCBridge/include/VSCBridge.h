@@ -35,6 +35,14 @@ void vsc_destroy(VSCDisplayRef ref);
 /// The CGDirectDisplayID of a live display, or 0 if invalid.
 uint32_t vsc_display_id(VSCDisplayRef ref);
 
+/// Ensure `displayID` is showing its HiDPI (2× logical) mode. Idempotent:
+/// returns true when that mode is already active or the switch succeeded.
+/// WindowServer registers HiDPI modes asynchronously, so the caller may need
+/// to retry this for a few seconds after creation.
+bool vsc_apply_hidpi_mode(uint32_t displayID,
+                          uint32_t physicalW, uint32_t physicalH,
+                          uint32_t logicalW, uint32_t logicalH);
+
 // MARK: - Headless mode (opt-in)
 
 /// Whether the private display enable/disable SPI (CGSConfigureDisplayEnabled /

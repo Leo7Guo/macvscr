@@ -31,6 +31,9 @@ final class TrayController: NSObject {
     private var dpiPercent: Int? = nil
     /// Headless: virtual display becomes main; all other displays are disabled.
     private var headless = false
+    /// Refresh rate in Hz. Lower values ease capture/encode load over remote
+    /// desktop software (ToDesk/VNC), which struggles with a 60Hz HiDPI dummy.
+    private var refreshRate: Double = 60
 
     /// Last successfully applied (committed) snapshot (drives the checkmarks).
     private var applied: VirtualDisplayConfig?
@@ -55,6 +58,7 @@ final class TrayController: NSObject {
         hidpi = initial.hidpi
         dpiPercent = initial.dpiPercent
         headless = initial.headless
+        refreshRate = initial.refreshRate
 
         if display.create(initial) {
             applied = initial
@@ -207,25 +211,42 @@ final class TrayController: NSObject {
         let item = NSMenuItem()
         item.view = view
         m.addItem(item)
+
+        // Refresh rate: lower Hz reduces the capture/encode load that remote
+        // desktop software (ToDesk/VNC) puts on a HiDPI virtual screen.
+        m.addItem(.separator())
+        let refresh = m.addItem(withTitle: "Refresh rate", action: nil, keyEquivalent: "")
+        refresh.submenu = refreshRateSubmenu()
         return m
+    }
+
+    private static let refreshRates: [Double] = [30, 60, 120]
+
+    private func refreshRateSubmenu() -> NSMenu {
+        let m = NSMenu(); m.autoenablesItems = false
+        for hz in Self.refreshRates {
+            let item = m.addItem(withTitle: "\(Int(hz)) Hz",
+                                 action: #selector(pickRefreshRate(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = hz
+            if hz == refreshRate { item.state = .on }
+        }
+        return m
+    }
+
+    @objc private func pickRefreshRate(_ s: NSMenuItem) {
+        guard let hz = s.representedObject as? Double, hz != refreshRate else { return }
+        refreshRate = hz
+        apply()   // full rebuild: refresh rate is baked into the display mode
     }
 
     private func presetsSubmenu() -> NSMenu {
         let m = NSMenu(); m.autoenablesItems = false
-        for p in Presets.all {
-            let item = m.addItem(withTitle: p.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = p.key
-            if isActive(logicalW: p.logicalWidth, logicalH: p.logicalHeight, hidpi: p.hidpi) {
-                item.state = .on
-            }
-        }
 
-        // Custom presets section
+        // User presets first, so the everyday sizes are visible without
+        // scrolling or opening a nested section. Same items/actions as before;
+        // only the position in this list changed.
         let customs = library.presets
-        m.addItem(.separator())
-        let header = m.addItem(withTitle: "Custom", action: nil, keyEquivalent: "")
-        header.isEnabled = false
         if customs.isEmpty {
             let add = m.addItem(withTitle: "Add Custom Presets…", action: #selector(manageCustomPresets), keyEquivalent: "")
             add.target = self
@@ -239,6 +260,20 @@ final class TrayController: NSObject {
                     item.state = .on
                 }
             }
+        }
+        m.addItem(.separator())
+
+        for p in Presets.all {
+            let item = m.addItem(withTitle: p.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = p.key
+            if isActive(logicalW: p.logicalWidth, logicalH: p.logicalHeight, hidpi: p.hidpi) {
+                item.state = .on
+            }
+        }
+
+        if !customs.isEmpty {
+            m.addItem(.separator())
             let manage = m.addItem(withTitle: "Manage Custom Presets…", action: #selector(manageCustomPresets), keyEquivalent: "")
             manage.target = self
             manage.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
@@ -353,6 +388,7 @@ final class TrayController: NSObject {
     private func physicalHeadline() -> String {
         var s = "Physical: \(physicalWidth)×\(physicalHeight)   ·  \(aspect.label)"
         if let pct = dpiPercent, pct != 200 { s += "   ·  @\(pct)%" }
+        s += "   ·  \(Int(refreshRate))Hz"
         return s
     }
 
@@ -588,12 +624,28 @@ final class TrayController: NSObject {
         let cfg = VirtualDisplayConfig(logicalWidth: logicalWidth,
                                        logicalHeight: logicalHeight,
                                        hidpi: hidpi,
+                                       refreshRate: refreshRate,
                                        dpiPercent: dpiPercent,
                                        name: "Virtual Display",
                                        headless: headless)
-        if display.reconfigure(cfg) {
+        // Skip the destroy+recreate when the live display already matches: a
+        // redundant reconfigure flashes the screen and drops the remote session
+        // for a moment, so re-selecting the current preset should be a no-op.
+        let started = CFAbsoluteTimeGetCurrent()
+        let target = "\(cfg.logicalWidth)x\(cfg.logicalHeight)@\(Int(cfg.refreshRate)) hidpi=\(cfg.hidpi) headless=\(cfg.headless)"
+        if display.config == cfg {
+            displayLog.info("apply.skip target=\(target, privacy: .public)")
             applied = cfg
             persist(cfg)
+        } else {
+            displayLog.info("apply.begin target=\(target, privacy: .public)")
+            let ok = display.reconfigure(cfg)
+            let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
+            displayLog.info("apply.done ok=\(ok, privacy: .public) ms=\(ms, privacy: .public) target=\(target, privacy: .public)")
+            if ok {
+                applied = cfg
+                persist(cfg)
+            }
         }
         if rebuildMenu { self.rebuildMenu() }
         syncSettings()
@@ -609,10 +661,11 @@ final class TrayController: NSObject {
         let cfg = VirtualDisplayConfig(logicalWidth: p.logicalWidth,
                                        logicalHeight: p.logicalHeight,
                                        hidpi: p.hidpi,
+                                       refreshRate: refreshRate,
                                        dpiPercent: p.dpiPercent,
                                        name: "Virtual Display",
                                        headless: headless)
-        _ = display.reconfigure(cfg)
+        if display.config != cfg { _ = display.reconfigure(cfg) }
         rebuildMenu()
         preview.arm(onExpire: { [weak self] in self?.revertPreview() },
                     onTick:    { [weak self] in self?.preview.objectWillChange.send() })
@@ -621,7 +674,7 @@ final class TrayController: NSObject {
     /// Revert to the last committed config (timer expiry, or a failed preview).
     func revertPreview() {
         guard let cfg = applied else { preview.clear(); rebuildMenu(); return }
-        _ = display.reconfigure(cfg)
+        if display.config != cfg { _ = display.reconfigure(cfg) }
         preview.clear()
         rebuildMenu()
     }

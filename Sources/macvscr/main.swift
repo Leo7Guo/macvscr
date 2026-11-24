@@ -46,6 +46,7 @@ let initial = VirtualDisplayConfig(
     logicalHeight: logicalHeight,
     hidpi: cli.hidpi ?? base.hidpi,
     refreshRate: cli.refresh ?? base.refreshRate,
+    dpiPercent: cli.dpi ?? base.dpiPercent,
     name: cli.name ?? base.name,
     headless: cli.headless ?? base.headless
 )

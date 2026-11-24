@@ -101,6 +101,58 @@ struct VSCDisplay {
 
 #pragma mark - C API
 
+// True when the display is already scanning out the requested 2x mode.
+static BOOL vsc_mode_is_hidpi(uint32_t displayID, uint32_t pw, uint32_t ph,
+                              uint32_t lw, uint32_t lh) {
+    CGDisplayModeRef cur = CGDisplayCopyDisplayMode(displayID);
+    if (!cur) return NO;
+    BOOL ok = CGDisplayModeGetPixelWidth(cur) == pw &&
+              CGDisplayModeGetPixelHeight(cur) == ph &&
+              CGDisplayModeGetWidth(cur) == lw &&
+              CGDisplayModeGetHeight(cur) == lh;
+    CFRelease(cur);
+    return ok;
+}
+
+// One attempt: find the mode whose backing store is the full physical size and
+// whose point size is the logical size, then make it current.
+static BOOL vsc_select_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
+                                  uint32_t lw, uint32_t lh) {
+    NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+    CFArrayRef allModes = CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)opts);
+    if (!allModes) return NO;
+    CGDisplayModeRef target = NULL;
+    for (CFIndex i = 0; i < CFArrayGetCount(allModes); i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
+        if (CGDisplayModeGetPixelWidth(m) == pw &&
+            CGDisplayModeGetPixelHeight(m) == ph &&
+            CGDisplayModeGetWidth(m) == lw &&
+            CGDisplayModeGetHeight(m) == lh &&
+            CGDisplayModeIsUsableForDesktopGUI(m)) {
+            target = m;
+            break;
+        }
+    }
+    BOOL switched = NO;
+    if (target) {
+        CGDisplayConfigRef modeCfg = NULL;
+        if (CGBeginDisplayConfiguration(&modeCfg) == kCGErrorSuccess) {
+            CGError e1 = CGConfigureDisplayWithDisplayMode(modeCfg, displayID, target, NULL);
+            CGError e2 = CGCompleteDisplayConfiguration(modeCfg, kCGConfigureForSession);
+            switched = (e1 == kCGErrorSuccess && e2 == kCGErrorSuccess);
+        }
+    }
+    CFRelease(allModes);
+    return switched;
+}
+
+bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
+                          uint32_t lw, uint32_t lh) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+    if (vsc_mode_is_hidpi(displayID, pw, ph, lw, lh)) return true;
+    return vsc_select_hidpi_mode(displayID, pw, ph, lw, lh) ? true : false;
+}
+
 VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
     if (!cfg || cfg->width == 0 || cfg->height == 0) return NULL;
 
@@ -151,30 +203,7 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
         uint32_t targetH = (uint32_t)llround(cfg->height / scale);
         BOOL switched = NO;
         for (int attempt = 0; attempt < 40 && !switched; attempt++) {
-            NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
-            CFArrayRef allModes = CGDisplayCopyAllDisplayModes(vd.displayID, (__bridge CFDictionaryRef)opts);
-            if (!allModes) { usleep(50000); continue; }
-            CGDisplayModeRef target = NULL;
-            for (CFIndex i = 0; i < CFArrayGetCount(allModes); i++) {
-                CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-                if (CGDisplayModeGetPixelWidth(m) == cfg->width &&
-                    CGDisplayModeGetPixelHeight(m) == cfg->height &&
-                    CGDisplayModeGetWidth(m) == targetW &&
-                    CGDisplayModeGetHeight(m) == targetH &&
-                    CGDisplayModeIsUsableForDesktopGUI(m)) {
-                    target = m;
-                    break;
-                }
-            }
-            if (target) {
-                CGDisplayConfigRef modeCfg = NULL;
-                if (CGBeginDisplayConfiguration(&modeCfg) == kCGErrorSuccess) {
-                    CGError e1 = CGConfigureDisplayWithDisplayMode(modeCfg, vd.displayID, target, NULL);
-                    CGError e2 = CGCompleteDisplayConfiguration(modeCfg, kCGConfigureForSession);
-                    if (e1 == kCGErrorSuccess && e2 == kCGErrorSuccess) switched = YES;
-                }
-            }
-            CFRelease(allModes);
+            switched = vsc_select_hidpi_mode(vd.displayID, cfg->width, cfg->height, targetW, targetH);
             if (!switched) usleep(50000);
         }
     }
