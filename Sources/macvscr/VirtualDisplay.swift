@@ -30,6 +30,10 @@ public final class VirtualDisplay {
     /// Retries the HiDPI mode selection while WindowServer registers it.
     private var hidpiRetry: DispatchSourceTimer?
 
+    /// Background attempts to upgrade a 1x fallback back to the requested HiDPI
+    /// config once the window server is willing to register the mode.
+    private var upgradeTimer: DispatchSourceTimer?
+
     /// Whether the private SPI needed for headless mode exists on this macOS.
     public static var headlessSupported: Bool { vsc_headless_supported() }
 
@@ -66,16 +70,107 @@ public final class VirtualDisplay {
 
         displayLog.info("create.begin old=\(previousID, privacy: .public) oldUUID=\(self.displayUUID(previousID), privacy: .public) new=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) hz=\(Int(cfg.refreshRate), privacy: .public) hidpi=\(cfg.hidpi, privacy: .public) headless=\(cfg.headless, privacy: .public)")
 
-        // 1. Build the replacement first. The old display stays alive until the
-        //    new one is fully configured, so there is never a moment with zero
-        //    capturable displays (UU drops when its capture target disappears).
+        // 0. Reuse a display left behind by a previous process when it already
+        //    covers the requested config; otherwise record the occupied slot.
+        if oldRef == nil, previousID == 0, let adopted = adoptOrphan(for: cfg) {
+            return adopted
+        }
+
+        // Keep the target's physical ceiling even for the 1x fallback, so every
+        // retry re-applies settings on ONE object instead of recreating it
+        // (each recreation reconfigures WindowServer and blinks a real monitor).
+        let capacity: (UInt32, UInt32) = (cfg.physicalWidth, cfg.physicalHeight)
+        var session = CreateSession()
+        var pending: VSCDisplayRef?
+        var pendingID: CGDirectDisplayID = 0
+        var lastReason = "none"
+
+        func ensureObject(_ config: VirtualDisplayConfig, label: String) -> Bool {
+            switch session.nextStep() {
+            case .create:
+                guard let (r, id, applied) = makeDisplay(config, capacity: capacity) else {
+                    session.created(false)
+                    lastReason = "vsc_create_null"
+                    displayLog.error("create.null attempt=\(session.attempts, privacy: .public) \(label, privacy: .public)")
+                    return false
+                }
+                pending = r
+                pendingID = id
+                session.created(true)
+                displayLog.info("create.applied attempt=\(session.attempts, privacy: .public) id=\(id, privacy: .public) applied=\(applied, privacy: .public) uuid=\(self.displayUUID(id), privacy: .public) physical=\(config.physicalWidth)x\(config.physicalHeight) hidpi=\(config.hidpi, privacy: .public) \(label, privacy: .public)")
+                return true
+            case .reapply:
+                guard let r = pending else { return false }
+                let applied = reapply(r, config, capacity: capacity)
+                pendingID = vsc_display_id(r)
+                displayLog.info("create.reuse attempt=\(session.attempts, privacy: .public) id=\(pendingID, privacy: .public) applied=\(applied, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public) \(label, privacy: .public)")
+                return true
+            }
+        }
+
+        // 1. Create once + validate with bounded backoff. Retries only re-apply
+        //    settings; the old display stays alive until a replacement passes
+        //    every check, so there is never a moment with zero displays.
+        let deadline = Date().addingTimeInterval(DisplayRecovery.budget)
+        while true {
+            if ensureObject(cfg, label: "phase=2x"), pending != nil {
+                let v = validate(pendingID, cfg)
+                if v.valid {
+                    displayLog.info("create.valid attempt=\(session.attempts, privacy: .public) new=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
+                    return commit(pending!, pendingID, cfg: cfg, oldRef: oldRef, previousID: previousID,
+                                  previousWasHeadless: previousWasHeadless, fallback: false,
+                                  started: started, session: session)
+                }
+                lastReason = v.summary
+                displayLog.error("create.invalid attempt=\(session.attempts, privacy: .public) reason=\(v.summary, privacy: .public)")
+            }
+            let now = Date()
+            if now >= deadline { break }
+            let delay = min(DisplayRecovery.delay(afterAttempt: session.attempts), deadline.timeIntervalSince(now))
+            Thread.sleep(forTimeInterval: max(0.2, delay))
+        }
+
+        // 2. HiDPI never registered: fall back to a capturable 1x screen. The
+        //    same object is re-used (its ceiling is still the target physical
+        //    size), so this path adds no display reconfiguration. The object is
+        //    destroyed at most once, and only if every fallback also fails.
+        for fb in [DisplayRecovery.fallback(of: cfg)] + DisplayRecovery.safeFallbacks(after: cfg) {
+            guard ensureObject(fb, label: "fallback=1x size=\(fb.logicalWidth)x\(fb.logicalHeight)") else { continue }
+            let v = validate(pendingID, fb, physical: (fb.logicalWidth, fb.logicalHeight))
+            guard v.valid else {
+                displayLog.error("create.fallback.invalid size=\(fb.logicalWidth)x\(fb.logicalHeight) reason=\(v.summary, privacy: .public)")
+                continue
+            }
+            displayLog.error("create.fallback.start size=\(fb.logicalWidth)x\(fb.logicalHeight) after=\(lastReason, privacy: .public)")
+            let ok = commit(pending!, pendingID, cfg: fb, oldRef: oldRef, previousID: previousID,
+                            previousWasHeadless: previousWasHeadless, fallback: true,
+                            started: started, session: session)
+            guard ok else { return false }
+            startUpgradeTimer(to: cfg, capacity: capacity)
+            return true
+        }
+
+        if session.destroyOnce(), let r = pending {
+            displayLog.info("create.destroy id=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
+            vsc_destroy(r)
+        }
+        displayLog.error("create.fail reason=\(lastReason, privacy: .public) keptOld=\(oldRef != nil, privacy: .public) \(session.summary, privacy: .public)")
+        return false
+    }
+
+    // MARK: - Resilient creation helpers
+
+    /// Build the C config for `cfg`. `capacity` is the descriptor's backing
+    /// ceiling: the target physical size even for a 1x fallback, so the same
+    /// object can later be upgraded to 2x in place.
+    private func withConfig<T>(_ cfg: VirtualDisplayConfig, capacity: (UInt32, UInt32),
+                               _ body: (inout VSCDisplayConfig) -> T) -> T {
         let pw = cfg.physicalWidth
         let ph = cfg.physicalHeight
         // Geometry-encoded name => a distinct EDID-ish identity per physical size,
         // so macOS does not confuse window layouts across different geometries.
         let effectiveName = "\(cfg.name) \(pw)x\(ph)"
-
-        let created: (VSCDisplayRef, UInt32)? = effectiveName.withCString { namePtr in
+        return effectiveName.withCString { namePtr in
             var c = VSCDisplayConfig(
                 width: pw,
                 height: ph,
@@ -83,58 +178,164 @@ public final class VirtualDisplay {
                 scale: cfg.scale,
                 ppi: cfg.ppi,
                 name: namePtr,
-                headless: cfg.headless
+                headless: cfg.headless,
+                maxWidth: capacity.0,
+                maxHeight: capacity.1
             )
+            return body(&c)
+        }
+    }
+
+    private func makeDisplay(_ cfg: VirtualDisplayConfig, capacity: (UInt32, UInt32))
+        -> (VSCDisplayRef, CGDirectDisplayID, Bool)? {
+        withConfig(cfg, capacity: capacity) { c in
             var id: UInt32 = 0
-            guard let r = vsc_create(&c, &id), id != kCGNullDirectDisplay else { return nil }
-            return (r, id)
+            var applied = false
+            guard let r = vsc_create(&c, &id, &applied), id != kCGNullDirectDisplay else { return nil }
+            return (r, id, applied)
         }
+    }
 
-        guard let (newRef, newID) = created else {
-            displayLog.error("create.fail reason=vsc_create old=\(previousID, privacy: .public) keptOld=true")
-            return false
+    private func reapply(_ ref: VSCDisplayRef, _ cfg: VirtualDisplayConfig,
+                         capacity: (UInt32, UInt32)) -> Bool {
+        withConfig(cfg, capacity: capacity) { c in
+            vsc_reapply_settings(ref, &c)
         }
+    }
 
-        // 2. Promote/fence the new display before the old handle is released.
+    private func validate(_ id: CGDirectDisplayID, _ cfg: VirtualDisplayConfig,
+                          physical: (UInt32, UInt32)? = nil) -> DisplayValidation {
+        var raw = VSCDisplayValidation()
+        _ = vsc_validate_display(id, cfg.logicalWidth, cfg.logicalHeight,
+                                 physical?.0 ?? cfg.physicalWidth,
+                                 physical?.1 ?? cfg.physicalHeight, &raw)
+        return DisplayValidation(online: raw.online, hasUUID: raw.hasUUID,
+                                 hasMode: raw.hasMode, hasTargetMode: raw.hasTargetMode,
+                                 invalidIdentity: raw.invalidIdentity,
+                                 suspiciousFlags: raw.suspiciousFlags,
+                                 modeCount: Int(raw.modeCount))
+    }
+
+    private func adoptOrphan(for cfg: VirtualDisplayConfig) -> Bool? {
+        let id = vsc_online_virtual_display()
+        guard id != 0 else { return nil }
+        let exact = validate(id, cfg)
+        if exact.valid {
+            displayLog.info("create.adopt id=\(id, privacy: .public) modes=\(exact.modeCount, privacy: .public) target=2x")
+            adopt(id, cfg: cfg)
+            return true
+        }
+        let fallbackCfg = DisplayRecovery.fallback(of: cfg)
+        let oneX = validate(id, fallbackCfg)
+        if oneX.valid {
+            displayLog.error("create.adopt id=\(id, privacy: .public) modes=\(oneX.modeCount, privacy: .public) fallback=1x upgrade=blocked reason=\(exact.summary, privacy: .public)")
+            adopt(id, cfg: fallbackCfg)
+            return true
+        }
+        displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public)")
+        return nil
+    }
+
+    private func adopt(_ id: CGDirectDisplayID, cfg: VirtualDisplayConfig) {
+        ref = nil
+        displayID = id
+        config = cfg
+        if cfg.headless {
+            _ = vsc_set_main_display(id)
+            let disabled = vsc_disable_other_displays(id)
+            displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(disabled, privacy: .public)")
+        }
+        headlessActive = cfg.headless
+    }
+
+    private func commit(_ newRef: VSCDisplayRef, _ newID: CGDirectDisplayID,
+                        cfg: VirtualDisplayConfig, oldRef: VSCDisplayRef?,
+                        previousID: CGDirectDisplayID, previousWasHeadless: Bool,
+                        fallback: Bool, started: CFAbsoluteTime,
+                        session: CreateSession) -> Bool {
+        // Promote/fence the new display before the old handle is released.
         if cfg.headless {
             let (promoted, attempts) = promoteWithRetry(newID)
             guard promoted else {
-                // Rollback only for a failed vsc_create. Here the replacement
-                // exists and may be perfectly usable, so keep it alive for a
-                // manual main-display switch instead of destroying the screen.
+                // Keep the replacement alive so the user can switch to it
+                // manually instead of losing the only replacement.
                 unclaimedRef = newRef
                 displayLog.error("create.promote.fail new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) attempts=\(attempts, privacy: .public) keptNew=true old=\(previousID, privacy: .public)")
                 return false
             }
             displayLog.info("create.promote.ok new=\(newID, privacy: .public) attempts=\(attempts, privacy: .public)")
             let disabled = vsc_disable_other_displays(newID)
-            headlessActive = disabled > 0
-            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(disabled, privacy: .public)")
+            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(disabled, privacy: .public) intent=\(cfg.headless, privacy: .public)")
         } else if previousWasHeadless {
-            // Leaving headless: the physical screens are still disabled. Bring
-            // them back only after the replacement exists; restoring earlier
-            // would leave a window with neither the virtual nor the physical
-            // screen available.
+            // Leaving headless: bring the physical screens back only after the
+            // replacement exists.
             _ = vsc_set_main_display(newID)
             vsc_restore_displays()
-            headlessActive = false
             displayLog.info("create.restore new=\(newID, privacy: .public)")
         }
 
-        // 3. Commit the replacement, then release the old display.
         ref = newRef
         displayID = newID
         config = cfg
+        // Headless expresses configuration intent, not "we disabled something":
+        // with zero physical displays disabled==0 but headless is still on.
+        headlessActive = cfg.headless
+
         if let oldRef {
             displayLog.info("destroy.old id=\(previousID, privacy: .public) uuid=\(self.displayUUID(previousID), privacy: .public)")
             vsc_destroy(oldRef)
         }
-
-        startHiDPIRetryIfNeeded(cfg)
+        if fallback {
+            displayLog.error("create.fallback new=\(newID, privacy: .public) fallback=1x logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) uuid=\(self.displayUUID(newID), privacy: .public)")
+        } else {
+            startHiDPIRetryIfNeeded(cfg)
+        }
         let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
-        displayLog.info("create.done new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) ms=\(ms, privacy: .public)")
+        // WindowServer reconfiguration proxy: our own destroys for this create.
+        let destroys = session.destroys + (oldRef != nil ? 1 : 0)
+        displayLog.info("create.done new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) fallback=\(fallback, privacy: .public) ms=\(ms, privacy: .public) \(session.summary, privacy: .public) destroysTotal=\(destroys, privacy: .public)")
         return true
     }
+
+    /// Keeps trying to upgrade a 1x fallback to the requested HiDPI config by
+    /// re-applying settings on the SAME object (no new display, no destroy).
+    private func startUpgradeTimer(to cfg: VirtualDisplayConfig, capacity: (UInt32, UInt32)) {
+        upgradeTimer?.cancel()
+        var attempts = 0
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 20, repeating: 30)
+        timer.setEventHandler { [weak self] in
+            guard let self, let r = self.ref, self.config?.hidpi == false else {
+                self?.upgradeTimer?.cancel()
+                self?.upgradeTimer = nil
+                return
+            }
+            attempts += 1
+            if attempts > 6 {
+                self.upgradeTimer?.cancel()
+                self.upgradeTimer = nil
+                return
+            }
+            let applied = self.reapply(r, cfg, capacity: capacity)
+            let id = vsc_display_id(r)
+            let v = self.validate(id, cfg)
+            if v.valid {
+                _ = vsc_set_main_display(id)
+                let disabled = vsc_disable_other_displays(id)
+                self.displayID = id
+                self.config = cfg
+                self.headlessActive = cfg.headless
+                displayLog.info("upgrade.ok new=\(id, privacy: .public) attempt=\(attempts, privacy: .public) applied=\(applied, privacy: .public) disabled=\(disabled, privacy: .public) uuid=\(self.displayUUID(id), privacy: .public)")
+                self.upgradeTimer?.cancel()
+                self.upgradeTimer = nil
+            } else {
+                displayLog.error("upgrade.retry attempt=\(attempts, privacy: .public) applied=\(applied, privacy: .public) reason=\(v.summary, privacy: .public)")
+            }
+        }
+        timer.resume()
+        upgradeTimer = timer
+    }
+
 
     public func destroy() {
         displayLog.info("destroy.request id=\(self.displayID, privacy: .public) uuid=\(self.displayUUID(self.displayID), privacy: .public) headless=\(self.headlessActive, privacy: .public)")
@@ -142,10 +343,20 @@ public final class VirtualDisplay {
         destroyVirtual()
     }
 
+    /// Graceful termination path used by SIGTERM/SIGINT and app quit: release
+    /// our own display so the next process can create one (a killed process can
+    /// leave the virtual display registered until logout).
+    public func shutdown() {
+        displayLog.info("shutdown.request id=\(self.displayID, privacy: .public)")
+        destroy()
+    }
+
     /// Pure teardown of the virtual display handle, with no display restoration.
     private func destroyVirtual() {
         hidpiRetry?.cancel()
         hidpiRetry = nil
+        upgradeTimer?.cancel()
+        upgradeTimer = nil
         if let r = ref {
             displayLog.info("destroy.virtual id=\(self.displayID, privacy: .public)")
             vsc_destroy(r)

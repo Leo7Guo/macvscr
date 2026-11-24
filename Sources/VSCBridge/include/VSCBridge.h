@@ -22,12 +22,22 @@ typedef struct {
     const char *name;        // UTF-8 display name; encoded identity
     bool       headless;     // when true, skip the "don't steal main" handling;
                              // caller then promotes this display and disables others
+    uint32_t   maxWidth;     // descriptor backing-size ceiling; 0 = width.
+                             // A 1x fallback keeps the target's ceiling so the
+                             // same object can later be upgraded to 2x in place.
+    uint32_t   maxHeight;    // 0 = height.
 } VSCDisplayConfig;
 
 /// Create a virtual display. On success returns a non-NULL handle and, if
-/// outDisplayID != NULL, writes the new CGDirectDisplayID. Returns NULL on
+/// outDisplayID != NULL, writes the new CGDirectDisplayID. `outApplied`
+/// (optional) receives the first `applySettings:` result. Returns NULL on
 /// failure (e.g. the private SPI changed shape on a future macOS).
-VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID);
+VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bool *outApplied);
+
+/// Re-apply settings to an existing virtual display instead of recreating it.
+/// Reusing the object avoids a WindowServer display reconfiguration (which
+/// makes a physical monitor blink) on every retry. Returns applySettings' result.
+bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg);
 
 /// Tear down the virtual display (releases the strong reference). NULL-safe.
 void vsc_destroy(VSCDisplayRef ref);
@@ -63,6 +73,43 @@ int vsc_disable_other_displays(uint32_t keepDisplayID);
 /// Re-enable all displays previously disabled by vsc_disable_other_displays().
 /// Idempotent; safe to call when nothing was disabled.
 void vsc_restore_displays(void);
+
+// MARK: - Validation / recovery
+
+/// Result of checking whether a display handle is a usable, fully registered
+/// replacement. `valid` is the AND of the individual checks.
+typedef struct {
+    bool     online;           // CGDisplayIsOnline
+    bool     active;           // CGDisplayIsActive
+    bool     main;             // CGDisplayIsMain
+    bool     mirror;           // CGDisplayIsInMirrorSet
+    bool     asleep;           // CGDisplayIsAsleep
+    bool     hasUUID;          // CGDisplayCreateUUIDFromDisplayID != NULL
+    bool     hasMode;          // current mode readable
+    bool     hasTargetMode;    // mode family contains logical/physical target
+    bool     invalidIdentity;  // vendor/model/serial are 0xFFFFFFFF
+    bool     suspiciousFlags;  // mirror+asleep (phantom signature)
+    bool     valid;            // all required checks passed
+    uint32_t vendor;
+    uint32_t model;
+    uint32_t serial;
+    int      modeCount;
+    uint32_t currentWidth;
+    uint32_t currentHeight;
+    uint32_t currentPixelWidth;
+    uint32_t currentPixelHeight;
+} VSCDisplayValidation;
+
+/// Validate `displayID` against the target logical/physical pixels. Writes the
+/// full breakdown to `out` (optional) and returns `valid`.
+bool vsc_validate_display(uint32_t displayID,
+                          uint32_t logicalW, uint32_t logicalH,
+                          uint32_t physicalW, uint32_t physicalH,
+                          VSCDisplayValidation *out);
+
+/// First online display created by us (vendorID 0xEEEE) with a readable mode,
+/// or 0. Used to adopt a display left behind by a previous process.
+uint32_t vsc_online_virtual_display(void);
 
 #ifdef __cplusplus
 }

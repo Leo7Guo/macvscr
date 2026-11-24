@@ -9,6 +9,16 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <dlfcn.h>
+#import <os/log.h>
+
+static os_log_t VSCLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        log = os_log_create("com.macvscr.display", "vsc");
+    });
+    return log;
+}
 
 #pragma mark - Private class declarations
 
@@ -153,24 +163,12 @@ bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
     return vsc_select_hidpi_mode(displayID, pw, ph, lw, lh) ? true : false;
 }
 
-VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
-    if (!cfg || cfg->width == 0 || cfg->height == 0) return NULL;
-
-    NSString *name = [NSString stringWithUTF8String:cfg->name ?: "Virtual Display"];
-
-    CGVirtualDisplayDescriptor *d = [[CGVirtualDisplayDescriptor alloc] init];
-    d.name = name;
-    d.maxPixelsWide = cfg->width;
-    d.maxPixelsHigh = cfg->height;
-    double mmPerPixel = 25.4 / (cfg->ppi > 0 ? cfg->ppi : 109.0);
-    d.sizeInMillimeters = CGSizeMake(cfg->width * mmPerPixel, cfg->height * mmPerPixel);
-    d.vendorID = 0xeeee;
-    d.productID = (vsc_djb2([name UTF8String]) >> 16) & 0xFFFF;
-    d.serialNum = vsc_djb2([name UTF8String]);
-    d.dispatchQueue = dispatch_queue_create("com.vsc.virtualdisplay", DISPATCH_QUEUE_SERIAL);
-
-    CGVirtualDisplay *vd = [[CGVirtualDisplay alloc] initWithDescriptor:d];
-    if (!vd || vd.displayID == kCGNullDirectDisplay) return NULL;
+/// Build the settings for `cfg`, apply them and select the HiDPI mode when
+/// requested. Shared by creation and in-place retries so retries never have to
+/// recreate the CGVirtualDisplay (which reconfigures WindowServer and makes a
+/// physical monitor blink).
+static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg) {
+    if (!vd || !cfg) return NO;
 
     CGVirtualDisplaySettings *s = [[CGVirtualDisplaySettings alloc] init];
     // The `hiDPI` flag tells macOS this is a Retina-style backing; the actual
@@ -191,7 +189,11 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
     } else {
         s.modes = @[full];
     }
-    [vd applySettings:s];
+    BOOL applied = [vd applySettings:s];
+    os_log_info(VSCLog(), "applySettings id=%u ok=%d hiDPI=%d modes=%lu physical=%ux%u logical=%ux%u",
+                vd.displayID, applied, s.hiDPI, (unsigned long)s.modes.count,
+                cfg->width, cfg->height,
+                (unsigned)(cfg->width / scale), (unsigned)(cfg->height / scale));
 
     // macOS does NOT reliably auto-select the HiDPI mode: it frequently picks
     // the 1x "full" mode instead, so every UI element renders at half size even
@@ -207,6 +209,34 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
             if (!switched) usleep(50000);
         }
     }
+    return applied;
+}
+
+VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bool *outApplied) {
+    if (!cfg || cfg->width == 0 || cfg->height == 0) return NULL;
+
+    NSString *name = [NSString stringWithUTF8String:cfg->name ?: "Virtual Display"];
+
+    uint32_t maxW = cfg->maxWidth > 0 ? cfg->maxWidth : cfg->width;
+    uint32_t maxH = cfg->maxHeight > 0 ? cfg->maxHeight : cfg->height;
+    if (maxW < cfg->width) maxW = cfg->width;
+    if (maxH < cfg->height) maxH = cfg->height;
+
+    CGVirtualDisplayDescriptor *d = [[CGVirtualDisplayDescriptor alloc] init];
+    d.name = name;
+    d.maxPixelsWide = maxW;
+    d.maxPixelsHigh = maxH;
+    double mmPerPixel = 25.4 / (cfg->ppi > 0 ? cfg->ppi : 109.0);
+    d.sizeInMillimeters = CGSizeMake(maxW * mmPerPixel, maxH * mmPerPixel);
+    d.vendorID = 0xeeee;
+    d.productID = (vsc_djb2([name UTF8String]) >> 16) & 0xFFFF;
+    d.serialNum = vsc_djb2([name UTF8String]);
+    d.dispatchQueue = dispatch_queue_create("com.vsc.virtualdisplay", DISPATCH_QUEUE_SERIAL);
+
+    CGVirtualDisplay *vd = [[CGVirtualDisplay alloc] initWithDescriptor:d];
+    if (!vd || vd.displayID == kCGNullDirectDisplay) return NULL;
+
+    BOOL applied = vsc_apply_config(vd, cfg);
 
     // Post-processing. In normal mode keep the dummy an independent extended
     // display (not a mirror, not stealing main). In headless mode the caller
@@ -225,10 +255,19 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID) {
     }
 
     if (outDisplayID) *outDisplayID = vd.displayID;
+    if (outApplied) *outApplied = applied ? true : false;
 
     struct VSCDisplay *box = (struct VSCDisplay *)calloc(1, sizeof(struct VSCDisplay));
     box->bridged = CFBridgingRetain(vd);
     return (VSCDisplayRef)box;
+}
+
+bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg) {
+    if (!ref || !cfg) return false;
+    struct VSCDisplay *box = (struct VSCDisplay *)ref;
+    if (!box->bridged) return false;
+    CGVirtualDisplay *vd = (__bridge CGVirtualDisplay *)box->bridged;
+    return vsc_apply_config(vd, cfg) ? true : false;
 }
 
 void vsc_destroy(VSCDisplayRef ref) {
@@ -320,4 +359,141 @@ void vsc_restore_displays(void) {
         }
     }
     s_disabledCount = 0;
+}
+
+#pragma mark - Validation / recovery
+
+/// True when the display's mode family contains a mode whose backing store is
+/// `physical` and whose point size is `logical`.
+static BOOL vsc_mode_family_has(CGDirectDisplayID id,
+                                uint32_t logicalW, uint32_t logicalH,
+                                uint32_t physicalW, uint32_t physicalH,
+                                int *outCount) {
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(id, NULL);
+    if (!modes) {
+        if (outCount) *outCount = 0;
+        return NO;
+    }
+    CFIndex count = CFArrayGetCount(modes);
+    if (outCount) *outCount = (int)count;
+    BOOL found = NO;
+    for (CFIndex i = 0; i < count; i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        if (!m) continue;
+        size_t pw = CGDisplayModeGetPixelWidth(m);
+        size_t ph = CGDisplayModeGetPixelHeight(m);
+        size_t w = CGDisplayModeGetWidth(m);
+        size_t h = CGDisplayModeGetHeight(m);
+        BOOL physicalMatches = (pw == physicalW && ph == physicalH);
+        BOOL logicalMatches = (logicalW == 0) || (w == logicalW && h == logicalH);
+        if (physicalMatches && logicalMatches) {
+            found = YES;
+            break;
+        }
+    }
+    CFRelease(modes);
+    return found;
+}
+
+bool vsc_validate_display(uint32_t displayID,
+                          uint32_t logicalW, uint32_t logicalH,
+                          uint32_t physicalW, uint32_t physicalH,
+                          VSCDisplayValidation *out) {
+    VSCDisplayValidation v = {0};
+    if (displayID == 0) {
+        if (out) *out = v;
+        return false;
+    }
+
+    v.online  = CGDisplayIsOnline(displayID);
+    v.active  = CGDisplayIsActive(displayID);
+    v.main    = CGDisplayIsMain(displayID);
+    v.mirror  = CGDisplayIsInMirrorSet(displayID);
+    v.asleep  = CGDisplayIsAsleep(displayID);
+    v.vendor  = CGDisplayVendorNumber(displayID);
+    v.model   = CGDisplayModelNumber(displayID);
+    v.serial  = CGDisplaySerialNumber(displayID);
+
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
+    v.hasUUID = (uuid != NULL);
+    if (uuid) CFRelease(uuid);
+
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+    v.hasMode = (mode != NULL);
+    if (mode) {
+        v.currentWidth = (uint32_t)CGDisplayModeGetWidth(mode);
+        v.currentHeight = (uint32_t)CGDisplayModeGetHeight(mode);
+        v.currentPixelWidth = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+        v.currentPixelHeight = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+        CGDisplayModeRelease(mode);
+    }
+
+    int modeCount = 0;
+    v.hasTargetMode = vsc_mode_family_has(displayID, logicalW, logicalH,
+                                          physicalW, physicalH, &modeCount);
+    v.modeCount = modeCount;
+
+    v.invalidIdentity = (v.vendor == 0xFFFFFFFF || v.model == 0xFFFFFFFF || v.serial == 0xFFFFFFFF);
+    // Phantom IDs report a contradictory mix of these flags.
+    v.suspiciousFlags = (v.mirror && v.asleep);
+
+    v.valid = v.online && v.hasUUID && v.hasMode && v.hasTargetMode
+              && !v.invalidIdentity && !v.suspiciousFlags;
+
+    if (out) *out = v;
+    return v.valid;
+}
+
+/// WindowServer does not always surface the vendorID we passed to the
+/// descriptor (`0xEEEE`); on macOS 26 a real virtual display reports
+/// vendor='unkn' / model='virt' while its UUID keeps the `0000EEEE` prefix.
+/// Accept all three fingerprints so a leftover display is recognised instead of
+/// silently blocking the single virtual-display slot.
+static BOOL vsc_display_fingerprint_is_virtual(uint32_t id) {
+    if (CGDisplayVendorNumber(id) == 0xEEEE) return YES;
+    if (CGDisplayModelNumber(id) == 0x76697274) return YES; // 'virt'
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(id);
+    if (!uuid) return NO;
+    CFUUIDBytes b = CFUUIDGetUUIDBytes(uuid);
+    BOOL match = (b.byte0 == 0x00 && b.byte1 == 0x00 && b.byte2 == 0xEE && b.byte3 == 0xEE);
+    CFRelease(uuid);
+    return match;
+}
+
+uint32_t vsc_online_virtual_display(void) {
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) {
+        return 0;
+    }
+    uint32_t *ids = (uint32_t *)calloc(count, sizeof(uint32_t));
+    if (!ids) return 0;
+    uint32_t found = 0;
+    if (CGGetOnlineDisplayList(count, ids, &count) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t id = ids[i];
+            if (!CGDisplayIsOnline(id)) continue;
+            if (!vsc_display_fingerprint_is_virtual(id)) continue;
+            // Ghost IDs report online=true with no mode and an empty mode
+            // family; only a registered display is worth adopting.
+            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
+            if (!mode) continue;
+            CGDisplayModeRelease(mode);
+            int modes = 0;
+            CFArrayRef family = CGDisplayCopyAllDisplayModes(id, NULL);
+            if (family) {
+                modes = (int)CFArrayGetCount(family);
+                CFRelease(family);
+            }
+            if (modes == 0) continue;
+            os_log_info(VSCLog(), "scan.virtual id=%u vendor=%08x model=%08x modes=%d",
+                        id, CGDisplayVendorNumber(id), CGDisplayModelNumber(id), modes);
+            found = id;
+            break;
+        }
+    }
+    free(ids);
+    if (found == 0) {
+        os_log_info(VSCLog(), "scan.virtual none online=%u", count);
+    }
+    return found;
 }
