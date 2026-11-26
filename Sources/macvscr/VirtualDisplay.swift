@@ -203,6 +203,31 @@ public final class VirtualDisplay {
         }
     }
 
+    /// Re-assert the requested HiDPI mode after a global CGConfigureDisplay
+    /// transaction (headless promote + disable, headless exit + restore, or a
+    /// reused display). Such a transaction can drop the virtual display's
+    /// HiDPI mode family, so selecting a mode alone is not enough — the
+    /// settings must be re-applied to re-register the 2x mode first.
+    ///
+    /// `ref` is nil for an adopted display left by a previous process: there is
+    /// no local CGVirtualDisplay object to re-apply settings on, so we can only
+    /// re-select an already-registered mode (the retry timer keeps trying).
+    /// Returns whether the target mode is current afterwards.
+    @discardableResult
+    private func reassertHiDPI(_ ref: VSCDisplayRef?, _ id: CGDirectDisplayID,
+                               _ cfg: VirtualDisplayConfig, context: String) -> Bool {
+        guard cfg.hidpi, id != 0 else { return true }
+        let capacity = (cfg.physicalWidth, cfg.physicalHeight)
+        let lw = UInt32((Double(cfg.physicalWidth) / cfg.scale).rounded())
+        let lh = UInt32((Double(cfg.physicalHeight) / cfg.scale).rounded())
+        if let ref {
+            _ = reapply(ref, cfg, capacity: capacity)
+        }
+        let ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight, lw, lh)
+        displayLog.info("hidpi.reassert context=\(context, privacy: .public) id=\(id, privacy: .public) hasRef=\(ref != nil, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+        return ok
+    }
+
     private func validate(_ id: CGDirectDisplayID, _ cfg: VirtualDisplayConfig,
                           physical: (UInt32, UInt32)? = nil) -> DisplayValidation {
         var raw = VSCDisplayValidation()
@@ -244,8 +269,16 @@ public final class VirtualDisplay {
             _ = vsc_set_main_display(id)
             let disabled = vsc_disable_other_displays(id)
             displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(disabled, privacy: .public)")
+            // The promote + disable transaction above can drop the HiDPI mode
+            // family. An adopted display has no local ref to re-apply settings,
+            // so re-select and let the retry timer keep trying in case modes
+            // register slightly later.
+            _ = reassertHiDPI(nil, id, cfg, context: "adopt.headless")
         }
         headlessActive = cfg.headless
+        // A reused display may be scanning out the 1x mode. Keep retrying the
+        // 2x switch until it succeeds (or we run out of attempts).
+        startHiDPIRetryIfNeeded(cfg)
     }
 
     private func commit(_ newRef: VSCDisplayRef, _ newID: CGDirectDisplayID,
@@ -272,16 +305,19 @@ public final class VirtualDisplay {
             // remain), so merely switching modes cannot restore 2x — the mode
             // no longer exists. Re-apply settings AFTER headless setup so
             // WindowServer re-registers the 2x mode, then selects it.
-            if !fallback && cfg.hidpi {
-                let ok = reapply(newRef, cfg, capacity: (cfg.physicalWidth, cfg.physicalHeight))
-                displayLog.info("create.headless.reapply new=\(newID, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+            if !fallback {
+                _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
             }
         } else if previousWasHeadless {
             // Leaving headless: bring the physical screens back only after the
-            // replacement exists.
+            // replacement exists. restore() is another global transaction and
+            // can drop the mode family too, so re-assert HiDPI here as well.
             _ = vsc_set_main_display(newID)
             vsc_restore_displays()
             displayLog.info("create.restore new=\(newID, privacy: .public)")
+            if !fallback {
+                _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.exit")
+            }
         }
 
         ref = newRef
@@ -395,17 +431,18 @@ public final class VirtualDisplay {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
-            guard let self, self.displayID == id, let ref = self.ref else { return }
+            guard let self, self.displayID == id else { return }
             attempts += 1
             // A headless display-config transaction can drop the HiDPI mode
             // family entirely. Switching modes alone then can never succeed —
-            // periodically re-apply settings to re-register the 2x mode.
+            // re-apply settings periodically to re-register the 2x mode when
+            // we own the display (nil ref = adopted display, re-select only).
             if vsc_apply_hidpi_mode(id, pw, ph, lw, lh) || attempts >= 120 {
                 self.hidpiRetry?.cancel()
                 self.hidpiRetry = nil
                 return
             }
-            if attempts % 2 == 0 {
+            if attempts % 2 == 0, let ref = self.ref {
                 _ = self.reapply(ref, cfg, capacity: (cfg.physicalWidth, cfg.physicalHeight))
             }
         }
