@@ -227,6 +227,28 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg) 
     return applied;
 }
 
+/// A committed CGConfigureDisplay transaction (e.g. the anti-main-steal
+/// mirror/origin change in vsc_create, or the headless promote/disable done by
+/// the caller) can make WindowServer drop the Retina "duplicate low-resolution"
+/// mode family, leaving the display scanning out the plain 1x mode. Re-applying
+/// settings on the SAME CGVirtualDisplay is the only way to re-register those
+/// modes — selecting alone cannot bring them back. No-op for non-HiDPI configs
+/// or when the target mode is still current.
+static void vsc_rebuild_hidpi_after_transaction(CGVirtualDisplay *vd,
+                                                const VSCDisplayConfig *cfg) {
+    if (!vd || !cfg) return;
+    double scale = cfg->scale > 0 ? cfg->scale : 2.0;
+    if (scale < 1.5) return;
+    uint32_t targetW = (uint32_t)llround(cfg->width / scale);
+    uint32_t targetH = (uint32_t)llround(cfg->height / scale);
+    if (vsc_mode_is_hidpi(vd.displayID, cfg->width, cfg->height, targetW, targetH)) return;
+    os_log_info(VSCLog(), "rebuild.after_transaction id=%u reapplying target=%ux%u@%ux%u",
+                vd.displayID, cfg->width, cfg->height, targetW, targetH);
+    // applySettings re-registers the mode family; vsc_apply_config then selects
+    // 2x with bounded retry, so one call is enough here.
+    vsc_apply_config(vd, cfg);
+}
+
 VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bool *outApplied) {
     if (!cfg || cfg->width == 0 || cfg->height == 0) return NULL;
 
@@ -265,7 +287,12 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bo
             if (CGMainDisplayID() == vd.displayID && vd.displayID != mainBefore) {
                 CGConfigureDisplayOrigin(config, mainBefore, 0, 0);
             }
-            CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+            CGError done = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+            os_log_info(VSCLog(), "create.antimain id=%u complete=%d", vd.displayID, done);
+            // This transaction can drop the HiDPI mode family (same class of
+            // bug as the headless one). Re-apply on the same object so the 2x
+            // mode is re-registered before we hand the display back.
+            vsc_rebuild_hidpi_after_transaction(vd, cfg);
         }
     }
 
