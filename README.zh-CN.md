@@ -30,6 +30,7 @@ npm install -g macvscr && macvscr setup
 macvscr                                  # 前台，默认 3440×1440 @2x
 macvscr --auto                           # 自适应：主屏物理像素 ÷ 2 作为逻辑尺寸 + @2x
 macvscr --width 2560 --ratio 16:9 --hidpi
+macvscr --width 899 --height 1096 --no-hidpi   # 远程场景的低 GPU 负载模式
 macvscr run -d --width 2560 --ratio 16:9
 macvscr setup --auto                     # 登录自启且自适应（5120×2880 → 2560×1440 @2x）
 macvscr setup --width 2560 --ratio 16:9
@@ -58,7 +59,9 @@ macvscr status | stop | start | restart | uninstall
 
 点击显示器图标：**Presets ▸**（iMac 尺寸合并并带尾标）、**Width ▸ / Height ▸ / Aspect ▸**（各有 `Custom…` 输入对话框）、**DPI ▸**、**Config ▸**、**Quit**。宽/高/比例联动（宽度为主轴）。切换即实时重建显示器，无需重启。
 
-**Config ▸** 把 **HiDPI**、**Headless**、**Launch at Login** 三个开关作为复选框集中放在一起。它们是菜单内的真实控件，每次点击后菜单都保持打开，可以按任意顺序反复勾选/取消，菜单不会收起。
+**Config ▸** 把 **HiDPI**、**Headless**、**Launch at Login** 三个开关作为复选框集中放在一起。它们是菜单内的真实控件，每次点击后菜单都保持打开，可以按任意顺序反复勾选/取消，菜单不会收起。其中的 **Refresh rate ▸** 子菜单（30/60/120 Hz）也会写入 `config.json`。用远程软件连入时，60Hz 的 HiDPI 虚拟屏因捕获+软件编码开销大，容易感觉卡顿——建议先试 **30 Hz**：编码负载直接减半，远程场景下观感差别很小。
+
+如果仍然卡，**关掉 HiDPI**。逻辑分辨率（工作区大小和字体/图标尺寸）保持不变，只是物理 backing store 降到 1×——例如 `899×1096 @2x`（3.94MP）变成 `899×1096 @1x`（0.99MP），GPU 合成和远程编码的像素数直接砍掉 75%。远程窗口很小时，放弃 Retina 锐利度肉眼几乎看不出来。只有当远程窗口接近全屏显示时，才有必要保持 HiDPI 开启。
 
 **Launch at Login** 是一个勾选框，用于安装/移除用户级 LaunchAgent（`~/Library/LaunchAgents/npm.macvscr.plist`），指向稳定的 `~/.macvscr/macvscr.app`。它在**下次登录**时生效，不影响当前正在运行的实例。plist 里不写分辨率参数——应用启动时会从 `config.json` 恢复上次的配置（分辨率、HiDPI、DPI、headless）。这与 `macvscr setup` 安装的登录服务等价：菜单开关与命令行共用一个 label 和同一份状态。
 

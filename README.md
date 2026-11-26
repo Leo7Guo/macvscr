@@ -28,6 +28,7 @@ Requires macOS 13+ on Apple Silicon (arm64) or Intel (x86_64).
 macvscr                                  # foreground, default 3440×1440 @2x
 macvscr --auto                           # adapt: main display physical pixels / 2, @2x
 macvscr --width 2560 --ratio 16:9 --hidpi
+macvscr --width 899 --height 1096 --no-hidpi   # low-GPU mode for remote desktop
 macvscr run -d --width 2560 --ratio 16:9
 macvscr setup --auto                     # login agent + adaptive (5120×2880 → 2560×1440 @2x)
 macvscr setup --width 2560 --ratio 16:9
@@ -57,7 +58,9 @@ The tray header shows both, so logical and physical are never confused.
 
 Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **DPI ▸**, **Config ▸**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart.
 
-**Config ▸** holds the **HiDPI**, **Headless** and **Launch at Login** switches together as checkboxes. They are real controls inside the menu, so the menu stays open after each click — tick or untick any of them in any order without the menu dismissing.
+**Config ▸** holds the **HiDPI**, **Headless** and **Launch at Login** switches together as checkboxes. They are real controls inside the menu, so the menu stays open after each click — tick or untick any of them in any order without the menu dismissing. Its **Refresh rate ▸** submenu (30/60/120 Hz) is also persisted to `config.json`. Over remote desktop software, a HiDPI dummy at 60 Hz can feel laggy because capture + software encoding is expensive — try **30 Hz** first: it halves the encode load with minimal visual difference for a remote session.
+
+If it is still laggy, **turn off HiDPI**. This keeps the logical geometry (workspace size and text/icon sizes) exactly the same but drops the physical backing store to 1× — e.g. `899×1096 @2x` (3.94 MP) becomes `899×1096 @1x` (0.99 MP), a 75% cut in pixels the GPU must compose and the remote tool must encode. At a small remote window there is no visible Retina benefit to give up. Keep HiDPI on only when the remote window is shown near full screen.
 
 **Launch at Login** is a checkbox that installs/removes a user LaunchAgent
 (`~/Library/LaunchAgents/npm.macvscr.plist`) pointing at the stable

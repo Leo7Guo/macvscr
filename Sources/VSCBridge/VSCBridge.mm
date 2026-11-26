@@ -96,6 +96,22 @@ static void vsc_remember_disabled(CGDirectDisplayID id) {
 
 #pragma mark - Helpers
 
+// Options dict asking CoreGraphics to include HiDPI "duplicate low-resolution"
+// modes. Built with pure CF APIs so it works inside C functions whose locals
+// are named `id` (which would shadow the Objective-C `id` type).
+static CFDictionaryRef vsc_all_modes_options(void) {
+    static CFDictionaryRef opts = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const void *keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
+        const void *vals[] = { kCFBooleanTrue };
+        opts = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1,
+                                  &kCFTypeDictionaryKeyCallBacks,
+                                  &kCFTypeDictionaryValueCallBacks);
+    });
+    return opts;
+}
+
 static unsigned int vsc_djb2(const char *s) {
     unsigned long hash = 5381;
     if (!s) return (unsigned int)hash;
@@ -128,8 +144,7 @@ static BOOL vsc_mode_is_hidpi(uint32_t displayID, uint32_t pw, uint32_t ph,
 // whose point size is the logical size, then make it current.
 static BOOL vsc_select_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
                                   uint32_t lw, uint32_t lh) {
-    NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
-    CFArrayRef allModes = CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)opts);
+    CFArrayRef allModes = CGDisplayCopyAllDisplayModes(displayID, vsc_all_modes_options());
     if (!allModes) return NO;
     CGDisplayModeRef target = NULL;
     for (CFIndex i = 0; i < CFArrayGetCount(allModes); i++) {
@@ -365,11 +380,16 @@ void vsc_restore_displays(void) {
 
 /// True when the display's mode family contains a mode whose backing store is
 /// `physical` and whose point size is `logical`.
-static BOOL vsc_mode_family_has(CGDirectDisplayID id,
+static BOOL vsc_mode_family_has(CGDirectDisplayID displayID,
                                 uint32_t logicalW, uint32_t logicalH,
                                 uint32_t physicalW, uint32_t physicalH,
                                 int *outCount) {
-    CFArrayRef modes = CGDisplayCopyAllDisplayModes(id, NULL);
+    // HiDPI modes are "duplicate low-resolution" modes: WindowServer only
+    // surfaces them when this option is set. Without it the family looks like
+    // two plain 1x modes (physical@1x + logical@1x), validate reports
+    // hasTargetMode=false, and we needlessly reapply until we fall back to 1x.
+    // Keep this in sync with vsc_select_hidpi_mode.
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(displayID, vsc_all_modes_options());
     if (!modes) {
         if (outCount) *outCount = 0;
         return NO;
@@ -479,7 +499,9 @@ uint32_t vsc_online_virtual_display(void) {
             if (!mode) continue;
             CGDisplayModeRelease(mode);
             int modes = 0;
-            CFArrayRef family = CGDisplayCopyAllDisplayModes(id, NULL);
+            // Count HiDPI modes too — a valid 2x display may expose only
+            // duplicate low-res modes on some macOS builds.
+            CFArrayRef family = CGDisplayCopyAllDisplayModes(id, vsc_all_modes_options());
             if (family) {
                 modes = (int)CFArrayGetCount(family);
                 CFRelease(family);
