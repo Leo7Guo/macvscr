@@ -266,6 +266,16 @@ public final class VirtualDisplay {
             displayLog.info("create.promote.ok new=\(newID, privacy: .public) attempts=\(attempts, privacy: .public)")
             let disabled = vsc_disable_other_displays(newID)
             displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(disabled, privacy: .public) intent=\(cfg.headless, privacy: .public)")
+            // Promoting to main + disabling other screens commits a global
+            // CGConfigureDisplay transaction. That transaction drops the
+            // virtual display's HiDPI mode family entirely (only 1x modes
+            // remain), so merely switching modes cannot restore 2x — the mode
+            // no longer exists. Re-apply settings AFTER headless setup so
+            // WindowServer re-registers the 2x mode, then selects it.
+            if !fallback && cfg.hidpi {
+                let ok = reapply(newRef, cfg, capacity: (cfg.physicalWidth, cfg.physicalHeight))
+                displayLog.info("create.headless.reapply new=\(newID, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+            }
         } else if previousWasHeadless {
             // Leaving headless: bring the physical screens back only after the
             // replacement exists.
@@ -385,11 +395,18 @@ public final class VirtualDisplay {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
-            guard let self, self.displayID == id else { return }
+            guard let self, self.displayID == id, let ref = self.ref else { return }
             attempts += 1
+            // A headless display-config transaction can drop the HiDPI mode
+            // family entirely. Switching modes alone then can never succeed —
+            // periodically re-apply settings to re-register the 2x mode.
             if vsc_apply_hidpi_mode(id, pw, ph, lw, lh) || attempts >= 120 {
                 self.hidpiRetry?.cancel()
                 self.hidpiRetry = nil
+                return
+            }
+            if attempts % 2 == 0 {
+                _ = self.reapply(ref, cfg, capacity: (cfg.physicalWidth, cfg.physicalHeight))
             }
         }
         timer.resume()
