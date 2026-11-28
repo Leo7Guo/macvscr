@@ -86,7 +86,29 @@ bool vsc_headless_supported(void) {
 static CGDirectDisplayID s_disabledIDs[32];
 static int s_disabledCount = 0;
 
+// Displays permanently retired (broken 1x leftovers). They must never enter
+// the reversible list above, otherwise a later disable_other_displays() or
+// deinit restore resurrects the ghost and we loop between two display IDs.
+static CGDirectDisplayID s_retiredIDs[32];
+static int s_retiredCount = 0;
+
+static void vsc_retire_permanently(CGDirectDisplayID id) {
+    if (s_retiredCount >= 32) return;
+    for (int i = 0; i < s_retiredCount; i++) {
+        if (s_retiredIDs[i] == id) return;
+    }
+    s_retiredIDs[s_retiredCount++] = id;
+}
+
+static BOOL vsc_is_retired(CGDirectDisplayID id) {
+    for (int i = 0; i < s_retiredCount; i++) {
+        if (s_retiredIDs[i] == id) return YES;
+    }
+    return NO;
+}
+
 static void vsc_remember_disabled(CGDirectDisplayID id) {
+    if (vsc_is_retired(id)) return;  // never resurrect a retired leftover
     if (s_disabledCount >= 32) return;
     for (int i = 0; i < s_disabledCount; i++) {
         if (s_disabledIDs[i] == id) return;  // already remembered
@@ -378,6 +400,10 @@ int vsc_disable_other_displays(uint32_t keepDisplayID) {
             if (d == keepDisplayID || d == kCGNullDirectDisplay) continue;
             CGError e = setEnabled(config, d, false);
             if (e == kCGErrorSuccess) {
+                // A retired leftover is disabled here (the replacement is
+                // already online, so this never causes a zero-display state)
+                // but must NOT be remembered — vsc_remember_disabled skips
+                // retired IDs, so teardown cannot resurrect the ghost.
                 vsc_remember_disabled(d);
                 disabled++;
             }
@@ -386,6 +412,12 @@ int vsc_disable_other_displays(uint32_t keepDisplayID) {
     }
     free(ids);
     return disabled;
+}
+
+void vsc_mark_retired(uint32_t displayID) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return;
+    vsc_retire_permanently(displayID);
+    os_log_info(VSCLog(), "retire.mark id=%u", displayID);
 }
 
 bool vsc_disable_display(uint32_t displayID, bool remember) {
@@ -400,7 +432,11 @@ bool vsc_disable_display(uint32_t displayID, bool remember) {
         // Only headless shutdowns are reversible. A retired broken leftover
         // must stay off across launches, otherwise deinit's restore brings
         // the 1x ghost back and we loop forever.
-        if (remember) vsc_remember_disabled(displayID);
+        if (remember) {
+            vsc_remember_disabled(displayID);
+        } else {
+            vsc_retire_permanently(displayID);
+        }
         os_log_info(VSCLog(), "disable.one id=%u ok=1 remember=%d", displayID, remember);
         return true;
     }
