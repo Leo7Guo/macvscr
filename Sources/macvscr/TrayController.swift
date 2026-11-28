@@ -11,9 +11,14 @@ import AppKit
 ///   - Aspect Custom         : a "Keep width | Keep height" switch.
 /// Quick-pick submenus (Width / Height) are always aspect-locked and list the
 /// SAME sizes; they differ only in which dimension is bolded.
-final class TrayController: NSObject {
+final class TrayController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let display = VirtualDisplay()
+
+    /// Set when a checkbox inside the open menu changes state. Rebuilding the
+    /// menu while it is open swaps the instance and leaves stale items on
+    /// screen, so we defer the rebuild until menuDidClose fires.
+    private var menuNeedsRebuild = false
 
     /// User-defined presets (~/.macvscr/presets.json). Single source of truth
     /// shared with the management window.
@@ -73,16 +78,18 @@ final class TrayController: NSObject {
         settings.setHiDPI = { [weak self] value in
             guard let self, self.hidpi != value else { return }
             self.hidpi = value
-            // Don't rebuild the menu: the user is clicking a checkbox inside
-            // the currently-open menu, and swapping the menu instance would
-            // dismiss it. The checkbox updates itself; the headline refreshes
-            // the next time the menu opens.
+            // A checkbox click happens inside the currently-open menu. Rebuild
+            // immediately would swap the menu instance and leave stale items
+            // drawn on screen. Apply now but defer the rebuild to menuDidClose,
+            // so the next open shows a fresh headline / checkmarks / DPI item.
             self.apply(rebuildMenu: false)
+            self.menuNeedsRebuild = true
         }
         settings.setHeadless = { [weak self] value in
             guard let self, VirtualDisplay.headlessSupported, self.headless != value else { return }
             self.headless = value
             self.apply(rebuildMenu: false)
+            self.menuNeedsRebuild = true
         }
         settings.setLaunchAtLogin = { [weak self] value in
             guard let self else { return false }
@@ -133,9 +140,18 @@ final class TrayController: NSObject {
 
     // MARK: Menu
 
+    /// Rebuild once the menu closes after an in-place checkbox toggle. Called
+    /// as NSMenuDelegate so we never replace the menu while it is on screen.
+    func menuDidClose(_ menu: NSMenu) {
+        guard menuNeedsRebuild else { return }
+        menuNeedsRebuild = false
+        rebuildMenu()
+    }
+
     private func rebuildMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.delegate = self
 
         let head = menu.addItem(
             withTitle: "Active: \(logicalWidth)×\(logicalHeight)\(hidpi ? " " + densitySuffix : "")\(headless ? "  · Headless" : "")",
