@@ -30,6 +30,18 @@ final class DisplayRecoveryTests: XCTestCase {
         XCTAssertFalse(v.valid)
     }
 
+    func testValidationRejectsDisplayStillAtWrongMode() {
+        // The 2x mode exists in the family, but the display is scanning out 1x.
+        // Accepting it would leave the HiDPI watchdog running forever, issuing
+        // transactions that break mirroring and steal the main display.
+        let v = DisplayValidation(online: true, hasUUID: true, hasMode: true,
+                                  hasTargetMode: true, invalidIdentity: false,
+                                  suspiciousFlags: false, modeCount: 8,
+                                  currentIsTarget: false)
+        XCTAssertFalse(v.valid)
+        XCTAssertTrue(v.summary.contains("current=false"))
+    }
+
     func testBackoffSchedule() {
         XCTAssertEqual(DisplayRecovery.delay(afterAttempt: 1), 1)
         XCTAssertEqual(DisplayRecovery.delay(afterAttempt: 2), 2)

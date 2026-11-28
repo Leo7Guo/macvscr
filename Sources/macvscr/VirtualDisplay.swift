@@ -398,14 +398,23 @@ public final class VirtualDisplay {
     private func validate(_ id: CGDirectDisplayID, _ cfg: VirtualDisplayConfig,
                           physical: (UInt32, UInt32)? = nil) -> DisplayValidation {
         var raw = VSCDisplayValidation()
-        _ = vsc_validate_display(id, cfg.logicalWidth, cfg.logicalHeight,
-                                 physical?.0 ?? cfg.physicalWidth,
-                                 physical?.1 ?? cfg.physicalHeight, &raw)
+        let pw = physical?.0 ?? cfg.physicalWidth
+        let ph = physical?.1 ?? cfg.physicalHeight
+        _ = vsc_validate_display(id, cfg.logicalWidth, cfg.logicalHeight, pw, ph, &raw)
+        // The requested logical size for a HiDPI config is physical / scale;
+        // for a 1x fallback it equals the physical size.
+        let scale = physical == nil ? cfg.scale : 1.0
+        let lw = UInt32((Double(pw) / scale).rounded())
+        let lh = UInt32((Double(ph) / scale).rounded())
+        let currentIsTarget = raw.hasMode
+            && raw.currentPixelWidth == pw && raw.currentPixelHeight == ph
+            && raw.currentWidth == lw && raw.currentHeight == lh
         return DisplayValidation(online: raw.online, hasUUID: raw.hasUUID,
                                  hasMode: raw.hasMode, hasTargetMode: raw.hasTargetMode,
                                  invalidIdentity: raw.invalidIdentity,
                                  suspiciousFlags: raw.suspiciousFlags,
-                                 modeCount: Int(raw.modeCount))
+                                 modeCount: Int(raw.modeCount),
+                                 currentIsTarget: currentIsTarget)
     }
 
     private func adoptOrphan(for cfg: VirtualDisplayConfig) -> Bool? {
