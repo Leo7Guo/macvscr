@@ -156,6 +156,46 @@ public final class VirtualDisplay {
         _ = vsc_set_main_display(plan.mainID)
     }
 
+    /// Permanently retire every virtual display except the one we hold. A
+    /// CGVirtualDisplay belongs to the process that created it; when that
+    /// process exits without releasing it, the screen stays online forever
+    /// with nobody able to destroy it. Left alone it steals the menu bar,
+    /// confuses capture, and shows up as a second "virtual display".
+    ///
+    /// Called only after our replacement is confirmed online, so disabling an
+    /// orphan can never create a zero-display state. Orphans are marked retired
+    /// first (no restore path may resurrect them) and disabled through the
+    /// policy helper, which deliberately does NOT record them for teardown.
+    private func retireOrphanVirtualDisplays(keeping keepID: CGDirectDisplayID) {
+        let n = vsc_list_displays(nil, 0)
+        guard n > 0 else { return }
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+        let written = vsc_list_displays(&raw, Int32(n))
+        let displays: [DisplayPlan.Display] = raw.prefix(Int(written)).map { info in
+            DisplayPlan.Display(
+                id: info.id,
+                fingerprint: DisplayFingerprint(vendor: info.vendor,
+                                                model: info.model,
+                                                serial: info.serial),
+                isVirtual: info.isVirtual,
+                isBuiltin: info.builtin,
+                isMain: info.isMain)
+        }
+        let orphans = DisplayPlan.orphanVirtualIDs(in: displays, keeping: keepID)
+        guard !orphans.isEmpty else { return }
+        for id in orphans {
+            // Mark before disabling: vsc_remember_disabled skips retired IDs,
+            // so a later teardown cannot bring the ghost back online.
+            vsc_mark_retired(id)
+            if vsc_set_display_enabled(id, false) {
+                displayLog.info("orphan.retire id=\(id, privacy: .public) kept=\(keepID, privacy: .public)")
+            } else {
+                displayLog.error("orphan.disable.fail id=\(id, privacy: .public) kept=\(keepID, privacy: .public)")
+            }
+        }
+        vdiag("orphan.retire ids=\(orphans) kept=\(keepID)")
+    }
+
     /// Mirror every policy-selected target that is not mirrored yet. Idempotent
     /// and blink-free: already-mirrored displays are left untouched.
     private func retryMirrorTargets() {
@@ -466,6 +506,9 @@ public final class VirtualDisplay {
         ref = nil
         displayID = id
         config = cfg
+        // We now own `id`; every OTHER virtual screen is an orphan from an
+        // earlier process and must not stay online alongside it.
+        retireOrphanVirtualDisplays(keeping: id)
         if cfg.headless {
             applyDisplayPolicy(cfg)
             displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public)")
@@ -532,6 +575,11 @@ public final class VirtualDisplay {
             displayLog.info("destroy.old id=\(previousID, privacy: .public) uuid=\(self.displayUUID(previousID), privacy: .public)")
             vsc_destroy(oldRef)
         }
+        // Release our own previous handle first, then retire anything that is
+        // still lingering from an earlier process. This never touches the old
+        // display we just destroyed, and can never leave a zero-display state
+        // because `newID` is confirmed online before we get here.
+        retireOrphanVirtualDisplays(keeping: newID)
         if fallback {
             displayLog.error("create.fallback new=\(newID, privacy: .public) fallback=1x logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) uuid=\(self.displayUUID(newID), privacy: .public)")
         } else {

@@ -166,6 +166,19 @@ public enum DisplayPlan {
         public var mainID: UInt32
     }
 
+    /// Virtual displays other than the one we currently own are orphans: a
+    /// `CGVirtualDisplay` is tied to the process that created it, so once that
+    /// process is gone nobody can release it again. Such a screen sits online
+    /// forever, can steal the menu bar, and confuses remote capture. Identify
+    /// them here (pure, unit-testable) so the caller can permanently disable
+    /// them after its own replacement is confirmed online.
+    public static func orphanVirtualIDs(in displays: [Display],
+                                        keeping virtualID: UInt32) -> [UInt32] {
+        displays.compactMap { d in
+            (d.isVirtual && d.id != 0 && d.id != virtualID) ? d.id : nil
+        }
+    }
+
     /// - Parameters:
     ///   - displays: all online displays, including our virtual one.
     ///   - virtualID: the CGDirectDisplayID of the display we created.
