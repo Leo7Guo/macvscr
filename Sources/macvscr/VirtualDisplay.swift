@@ -42,6 +42,12 @@ public final class VirtualDisplay {
     /// it still ends up mirroring the virtual display without recreating it.
     private var policyRetry: DispatchSourceTimer?
 
+    /// External software (remote desktop tools, System Settings) can reconfigure
+    /// the HDMI dummy plug at any moment, and that transaction drops our mirror
+    /// set. A low-frequency watchdog repairs mirror/main without recreating the
+    /// virtual display, so capture stays stable.
+    private var policyWatchdog: DispatchSourceTimer?
+
     /// User-authored display classification (mirror / real / disabled), loaded
     /// fresh on every apply so menu edits take effect without a restart.
     public var displayPolicy: DisplayPolicy = DisplayPolicyStore.load()
@@ -154,6 +160,9 @@ public final class VirtualDisplay {
         // main-display change. A real display owns the menu bar when present;
         // otherwise the virtual display stays main (classic headless).
         _ = vsc_set_main_display(plan.mainID)
+        // Keep repairing mirror/main if an external tool rewrites the dummy
+        // plug's mode later — that transaction silently drops our mirror set.
+        startPolicyWatchdogIfNeeded()
     }
 
     /// Permanently retire every virtual display except the one we hold. A
@@ -250,9 +259,70 @@ public final class VirtualDisplay {
         policyRetry = timer
     }
 
+    /// Which display should own the menu bar right now, per the current policy.
+    private func expectedMainDisplayID() -> CGDirectDisplayID {
+        guard let cfg = config else { return displayID }
+        let n = vsc_list_displays(nil, 0)
+        guard n > 0 else { return displayID }
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+        let written = vsc_list_displays(&raw, Int32(n))
+        let displays = raw.prefix(Int(written)).map { info in
+            DisplayPlan.Display(
+                id: info.id,
+                fingerprint: DisplayFingerprint(vendor: info.vendor,
+                                                model: info.model,
+                                                serial: info.serial),
+                isVirtual: info.isVirtual,
+                isBuiltin: info.builtin,
+                isMain: info.isMain)
+        }
+        return DisplayPlan.make(displays: displays, virtualID: displayID,
+                                policy: displayPolicy, headless: cfg.headless).mainID
+    }
+
+    /// Repair mirror/main state that an external display transaction tore down.
+    /// Low frequency and idempotent: only screens that actually drifted are
+    /// touched, and the virtual display is never recreated.
+    private func startPolicyWatchdogIfNeeded() {
+        guard config?.headless == true, displayID != 0 else { return }
+        policyWatchdog?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 4, repeating: 4)
+        timer.setEventHandler { [weak self] in
+            guard let self, let cfg = self.config, cfg.headless, self.displayID != 0 else {
+                self?.policyWatchdog?.cancel()
+                self?.policyWatchdog = nil
+                return
+            }
+            var drifted = false
+            for id in self.policyMirroredIDs {
+                if CGDisplayIsInMirrorSet(id) == 0
+                    || CGDisplayMirrorsDisplay(id) != self.displayID {
+                    drifted = true
+                    break
+                }
+            }
+            if drifted {
+                // Drop stale IDs so retryMirrorTargets re-applies all mirrors.
+                self.policyMirroredIDs.removeAll()
+                self.retryMirrorTargets()
+                vdiag("policy.watchdog repair mirror main=\(CGMainDisplayID())")
+            }
+            let expected = self.expectedMainDisplayID()
+            if expected != 0 && CGMainDisplayID() != expected {
+                _ = vsc_set_main_display(expected)
+                vdiag("policy.watchdog repair main=\(CGMainDisplayID()) expected=\(expected)")
+            }
+        }
+        timer.resume()
+        policyWatchdog = timer
+    }
+
     /// Undo the policy changes above: un-mirror, re-enable, hand the virtual
     /// display back the menu bar. Idempotent.
     private func restoreDisplayPolicy() {
+        policyWatchdog?.cancel()
+        policyWatchdog = nil
         if !policyMirroredIDs.isEmpty {
             for id in policyMirroredIDs { _ = vsc_set_display_mirror(id, 0) }
             policyMirroredIDs.removeAll()
@@ -664,6 +734,8 @@ public final class VirtualDisplay {
         upgradeTimer = nil
         policyRetry?.cancel()
         policyRetry = nil
+        policyWatchdog?.cancel()
+        policyWatchdog = nil
         if let r = ref {
             displayLog.info("destroy.virtual id=\(self.displayID, privacy: .public)")
             vsc_destroy(r)
