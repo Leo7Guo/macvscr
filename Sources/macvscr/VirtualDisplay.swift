@@ -37,6 +37,11 @@ public final class VirtualDisplay {
     /// Display IDs we mirrored onto the virtual display, to un-mirror on exit.
     private var policyMirroredIDs: [CGDirectDisplayID] = []
 
+    /// A freshly enabled HDMI dummy plug can take a moment to register with
+    /// WindowServer; the first mirror attempt then fails. Retry a few times so
+    /// it still ends up mirroring the virtual display without recreating it.
+    private var policyRetry: DispatchSourceTimer?
+
     /// User-authored display classification (mirror / real / disabled), loaded
     /// fresh on every apply so menu edits take effect without a restart.
     public var displayPolicy: DisplayPolicy = DisplayPolicyStore.load()
@@ -84,6 +89,8 @@ public final class VirtualDisplay {
     /// there is no mode-family teardown and no extra blink.
     public func reapplyDisplayPolicy() {
         guard let cfg = config, cfg.headless else { return }
+        policyRetry?.cancel()
+        policyRetry = nil
         // Undo only what this layer touched, then build a fresh plan.
         restoreDisplayPolicy()
         applyDisplayPolicy(cfg)
@@ -129,6 +136,15 @@ public final class VirtualDisplay {
         }
         policyMirroredIDs = newMirrors
 
+        // If any mirror target failed, retry shortly — the dummy plug may still
+        // have been coming online when we first tried.
+        if newMirrors.count < plan.mirrorIDs.count {
+            startPolicyRetryIfNeeded()
+        } else {
+            policyRetry?.cancel()
+            policyRetry = nil
+        }
+
         var newDisabled: [CGDirectDisplayID] = []
         for id in plan.disableIDs {
             // Un-mirror before disabling; a disabled mirror often comes back
@@ -137,6 +153,53 @@ public final class VirtualDisplay {
             if vsc_set_display_enabled(id, false) { newDisabled.append(id) }
         }
         policyDisabledIDs = newDisabled
+    }
+
+    /// Mirror every policy-selected target that is not mirrored yet. Idempotent
+    /// and blink-free: already-mirrored displays are left untouched.
+    private func retryMirrorTargets() {
+        guard displayID != 0, let cfg = config, cfg.headless else { return }
+        let n = vsc_list_displays(nil, 0)
+        guard n > 0 else { return }
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+        let written = vsc_list_displays(&raw, Int32(n))
+        for info in raw.prefix(Int(written)) where !info.isVirtual && info.id != 0 {
+            let fp = DisplayFingerprint(vendor: info.vendor, model: info.model, serial: info.serial)
+            guard displayPolicy.role(for: fp) == .mirror else { continue }
+            guard !policyMirroredIDs.contains(info.id) else { continue }
+            if vsc_set_display_mirror(info.id, displayID) {
+                policyMirroredIDs.append(info.id)
+                displayLog.info("policy.mirror.retry.ok id=\(info.id, privacy: .public) main=\(CGMainDisplayID(), privacy: .public)")
+            }
+        }
+    }
+
+    /// Re-try mirroring a few times with backoff, then stop. Never recreates
+    /// the virtual display, so there is no extra blink.
+    private func startPolicyRetryIfNeeded() {
+        policyRetry?.cancel()
+        policyRetry = nil
+        guard let cfg = config, cfg.headless, displayID != 0 else { return }
+        var attempt = 0
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self, let cfg = self.config, cfg.headless else {
+                self?.policyRetry?.cancel()
+                self?.policyRetry = nil
+                return
+            }
+            attempt += 1
+            // Only retry mirroring; do not re-apply the whole policy (that
+            // would un-mirror then re-mirror, causing visible blinks).
+            self.retryMirrorTargets()
+            if attempt >= 4 {
+                self.policyRetry?.cancel()
+                self.policyRetry = nil
+            }
+        }
+        timer.resume()
+        policyRetry = timer
     }
 
     /// Undo the policy changes above: un-mirror, re-enable, hand the virtual
@@ -531,6 +594,8 @@ public final class VirtualDisplay {
         hidpiRetry = nil
         upgradeTimer?.cancel()
         upgradeTimer = nil
+        policyRetry?.cancel()
+        policyRetry = nil
         if let r = ref {
             displayLog.info("destroy.virtual id=\(self.displayID, privacy: .public)")
             vsc_destroy(r)
