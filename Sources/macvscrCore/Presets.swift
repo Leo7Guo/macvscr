@@ -12,13 +12,33 @@ public struct Preset: Equatable {
     public var logicalWidth: UInt32 { physicalWidth / (hidpi ? 2 : 1) }
     public var logicalHeight: UInt32 { physicalHeight / (hidpi ? 2 : 1) }
 
+    /// Unified menu name: logical size, plus " @2x" for HiDPI only. Descriptive
+    /// tails (1080p / 4K / iMac / UW / Portrait) are intentionally dropped so
+    /// every row follows one rule; keys stay unchanged.
+    /// Unified row format for every entry: "<label> • <W>x<H> @2X".
+    /// Builtin labels are the reduced aspect ratio (16:10, 16:9, 43:18 …);
+    /// no marketing names (1080p / 4K / iMac / UW / Portrait).
+    public var aspectLabel: String {
+        if case .standard(let r) = Geometry.aspectFrom(width: logicalWidth, height: logicalHeight) {
+            return r.label
+        }
+        func gcd(_ a: UInt32, _ b: UInt32) -> UInt32 { b == 0 ? a : gcd(b, a % b) }
+        let g = gcd(logicalWidth, logicalHeight)
+        return "\(logicalWidth / g):\(logicalHeight / g)"
+    }
+
     public var menuLabel: String {
-        let res = "\(logicalWidth)×\(logicalHeight)\(hidpi ? " @2x" : "")"
-        return tail.isEmpty ? res : "\(res) \(tail)"
+        let label = key == "mb13" ? "MBP" : aspectLabel
+        return "\(label) • \(logicalWidth)x\(logicalHeight)\(hidpi ? " @2X" : "")"
     }
 }
 
 public enum Presets {
+    /// Default pinned favourite shown at the top of the 「常用」 menu area.
+    /// It is still defined exactly once in `all`; the menu renders this key
+    /// first and skips it in the builtin section.
+    public static let pinnedDefaultKey = "mb13"
+
     /// One merged list (iMac presets folded in, distinguished by tail).
     public static let all: [Preset] = [
         Preset(key: "1080p",   physicalWidth: 1920, physicalHeight: 1080, hidpi: false, tail: "· 1080p"),
@@ -31,15 +51,14 @@ public enum Presets {
         Preset(key: "uw3840",  physicalWidth: 3840, physicalHeight: 1600, hidpi: false, tail: "· UW"),
         Preset(key: "sq1200",  physicalWidth: 2400, physicalHeight: 1920, hidpi: true,  tail: "· 5:4"),
         Preset(key: "sq1000",  physicalWidth: 2000, physicalHeight: 2000, hidpi: true,  tail: "· 1:1"),
-        Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: "· 13\" MacBook"),
-        Preset(key: "portrait1798", physicalWidth: 1798, physicalHeight: 2192, hidpi: true, tail: "· Portrait"),
+        Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
         Preset(key: "uw2560",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
     ]
 
     /// Logical pixel widths offered in the "宽度" submenu.
-    public static let widths: [UInt32] = [899, 1000, 1200, 1280, 1920, 2560, 2880, 3008, 3440, 3840, 4480, 5120]
+    public static let widths: [UInt32] = [1000, 1200, 1280, 1920, 2560, 2880, 3008, 3440, 3840, 4480, 5120]
     /// Logical pixel heights offered in the "高度" submenu.
-    public static let heights: [UInt32] = [800, 1080, 1096, 1200, 1440, 1600, 2160]
+    public static let heights: [UInt32] = [800, 1080, 1200, 1440, 1600, 2160]
 
     public static func find(key: String) -> Preset? { all.first { $0.key == key } }
 }

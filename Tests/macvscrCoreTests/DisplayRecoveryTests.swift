@@ -51,26 +51,34 @@ final class DisplayRecoveryTests: XCTestCase {
         XCTAssertEqual(DisplayRecovery.budget, 60)
     }
 
-    func testFallbackIsOneXWithSameLogicalSize() {
-        let cfg = VirtualDisplayConfig(logicalWidth: 852, logicalHeight: 1005,
-                                       hidpi: true, refreshRate: 60,
-                                       name: "Virtual Display", headless: true)
-        let fb = DisplayRecovery.fallback(of: cfg)
-        XCTAssertFalse(fb.hidpi)
-        XCTAssertEqual(fb.scale, 1)
-        XCTAssertEqual(fb.physicalWidth, 852)
-        XCTAssertEqual(fb.physicalHeight, 1005)
-        XCTAssertEqual(fb.logicalWidth, cfg.logicalWidth)
-        XCTAssertEqual(fb.logicalHeight, cfg.logicalHeight)
-        XCTAssertTrue(fb.headless)
+    func testInPlaceFitsWhenNewGeometryIsWithinCapacity() {
+        XCTAssertTrue(DisplayRecovery.canApplyInPlace(
+            physicalWidth: 2560, physicalHeight: 1600,
+            capacity: (width: 2560, height: 1600)),
+            "1280x800@2x fits a 2560x1600 descriptor")
+        XCTAssertTrue(DisplayRecovery.canApplyInPlace(
+            physicalWidth: 1920, physicalHeight: 1200,
+            capacity: (width: 2560, height: 1600)))
     }
 
-    func testSafeFallbacksSkipRequestedSize() {
-        let cfg = VirtualDisplayConfig(logicalWidth: 852, logicalHeight: 1005,
-                                       hidpi: true, name: "Virtual Display")
-        let sizes = DisplayRecovery.safeFallbacks(after: cfg)
-        XCTAssertFalse(sizes.contains { $0.logicalWidth == 852 && $0.logicalHeight == 1005 })
-        XCTAssertFalse(sizes.isEmpty)
-        XCTAssertTrue(sizes.allSatisfy { !$0.hidpi })
+    func testInPlaceRefusedWhenNewGeometryExceedsCapacity() {
+        XCTAssertFalse(DisplayRecovery.canApplyInPlace(
+            physicalWidth: 3840, physicalHeight: 2160,
+            capacity: (width: 2560, height: 1600)),
+            "4K cannot fit a 2560x1600 descriptor; caller must rebuild")
+    }
+
+    func testStartupFallbackKeepsLogicalSizeWithoutSilentShrink() {
+        let cfg = VirtualDisplayConfig(logicalWidth: 1280, logicalHeight: 800,
+                                       hidpi: true, refreshRate: 60,
+                                       name: "Virtual Display", headless: true)
+        let fb = DisplayRecovery.startupFallback(of: cfg)
+        XCTAssertFalse(fb.hidpi)
+        XCTAssertEqual(fb.scale, 1)
+        XCTAssertEqual(fb.logicalWidth, 1280)
+        XCTAssertEqual(fb.logicalHeight, 800)
+        XCTAssertEqual(fb.physicalWidth, 1280, "must not shrink the desktop")
+        XCTAssertEqual(fb.physicalHeight, 800)
+        XCTAssertTrue(fb.headless)
     }
 }

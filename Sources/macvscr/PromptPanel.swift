@@ -152,9 +152,9 @@ final class PromptPanel: EditCommandsWindow, NSTextFieldDelegate {
         previewLabel.cell?.wraps = true
         previewLabel.frame = NSRect(x: 20, y: 64, width: 340, height: 40)
 
-        let cancel = makeButton("Cancel", action: #selector(cancel), key: "\u{1b}")
+        let cancel = makeButton(L10n.s("Cancel"), action: #selector(cancel), key: "\u{1b}")
         cancel.frame = NSRect(x: 196, y: 20, width: 80, height: 26)
-        let ok = makeButton("OK", action: #selector(commit), key: "\r", primary: true)
+        let ok = makeButton(L10n.s("OK"), action: #selector(commit), key: "\r", primary: true)
         ok.frame = NSRect(x: 284, y: 20, width: 80, height: 26)
 
         let cv = contentView!

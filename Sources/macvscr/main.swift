@@ -2,6 +2,18 @@ import macvscrCore
 import AppKit
 import CoreGraphics
 
+// Single-instance guard: a second process would compete for the one virtual
+// display slot and tear down the first one's mirror/capture target.
+let instanceLockFD: Int32? = {
+    let dir = NSHomeDirectory() + "/.macvscr"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    return InstanceLock.acquire(at: dir + "/instance.lock")
+}()
+guard instanceLockFD != nil else {
+    FileHandle.standardError.write(Data("macvscr: another instance is already running; exiting\n".utf8))
+    exit(0)
+}
+
 // Parse CLI args (all pixel values are LOGICAL).
 let cli = CLI.parse(Array(CommandLine.arguments.dropFirst()))
 
@@ -28,9 +40,12 @@ if cli.auto {
         physicalHeight: panel.height,
         name: cli.name ?? "Virtual Display"
     )
+} else if let persisted = TrayController.loadPersisted() {
+    base = persisted
+    displayLog.info("config.source=persisted target=\(persisted.logicalWidth, privacy: .public)x\(persisted.logicalHeight, privacy: .public) hidpi=\(persisted.hidpi, privacy: .public)")
 } else {
-    base = TrayController.loadPersisted()
-        ?? VirtualDisplayConfig(logicalWidth: 3440, logicalHeight: 1440, hidpi: true, name: "Virtual Display")
+    base = VirtualDisplayConfig(logicalWidth: 1280, logicalHeight: 800, hidpi: true, name: "Virtual Display")
+    displayLog.info("config.source=default target=1280x800 hidpi=true")
 }
 
 let logicalWidth = cli.width ?? base.logicalWidth
