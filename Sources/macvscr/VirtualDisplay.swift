@@ -9,6 +9,13 @@ import macvscrCore
 /// emit the same timeline (subsystem: com.macvscr.display).
 let displayLog = Logger(subsystem: "com.macvscr.display", category: "lifecycle")
 
+/// Opt-in stderr trace (MACVSCR_DIAG=1) for headless/display debugging. Silent
+/// by default; os_log is not capturable in some sandboxed test environments.
+func vdiag(_ s: String) {
+    guard ProcessInfo.processInfo.environment["MACVSCR_DIAG"] != nil else { return }
+    FileHandle.standardError.write(Data(("VSC " + s + "\n").utf8))
+}
+
 /// Owns a single virtual display. Geometry changes are destroy + recreate
 /// (the private SPI's applySettings alone does not reliably change maxPixels*).
 ///
@@ -69,6 +76,7 @@ public final class VirtualDisplay {
         }
 
         displayLog.info("create.begin old=\(previousID, privacy: .public) oldUUID=\(self.displayUUID(previousID), privacy: .public) new=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) hz=\(Int(cfg.refreshRate), privacy: .public) hidpi=\(cfg.hidpi, privacy: .public) headless=\(cfg.headless, privacy: .public)")
+        vdiag("create.begin old=\(previousID) new=\(cfg.logicalWidth)x\(cfg.logicalHeight) px=\(cfg.physicalWidth)x\(cfg.physicalHeight) hidpi=\(cfg.hidpi) headless=\(cfg.headless)")
 
         // 0. Reuse a display left behind by a previous process when it already
         //    covers the requested config; otherwise record the occupied slot.
@@ -115,6 +123,7 @@ public final class VirtualDisplay {
         while true {
             if ensureObject(cfg, label: "phase=2x"), pending != nil {
                 let v = validate(pendingID, cfg)
+                vdiag("create.phase2x attempt=\(session.attempts) id=\(pendingID) valid=\(v.valid) modes=\(v.modeCount) \(v.summary)")
                 if v.valid {
                     displayLog.info("create.valid attempt=\(session.attempts, privacy: .public) new=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
                     return commit(pending!, pendingID, cfg: cfg, oldRef: oldRef, previousID: previousID,
@@ -142,6 +151,7 @@ public final class VirtualDisplay {
                 continue
             }
             displayLog.error("create.fallback.start size=\(fb.logicalWidth)x\(fb.logicalHeight) after=\(lastReason, privacy: .public)")
+            vdiag("create.fallback id=\(pendingID) size=\(fb.logicalWidth)x\(fb.logicalHeight) reason=\(lastReason)")
             let ok = commit(pending!, pendingID, cfg: fb, oldRef: oldRef, previousID: previousID,
                             previousWasHeadless: previousWasHeadless, fallback: true,
                             started: started, session: session)
@@ -243,8 +253,10 @@ public final class VirtualDisplay {
 
     private func adoptOrphan(for cfg: VirtualDisplayConfig) -> Bool? {
         let id = vsc_online_virtual_display()
+        vdiag("adoptOrphan scan found=\(id)")
         guard id != 0 else { return nil }
         let exact = validate(id, cfg)
+        vdiag("adoptOrphan id=\(id) valid=\(exact.valid) modes=\(exact.modeCount) summary=\(exact.summary)")
         if exact.valid {
             displayLog.info("create.adopt id=\(id, privacy: .public) modes=\(exact.modeCount, privacy: .public) target=2x")
             adopt(id, cfg: cfg)
@@ -259,11 +271,17 @@ public final class VirtualDisplay {
         // promote step will take main and disable it.
         if cfg.hidpi {
             displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild (no 2x mode family on leftover)")
-            // Retire the leftover so create() builds a fresh descriptor: a
-            // reused virtual-display object cannot re-register the HiDPI mode
-            // family after RustDesk (or a display transaction) changed it.
-            let disabled = vsc_disable_display(id, false)
-            displayLog.info("create.retire_leftover id=\(id, privacy: .public) disabled=\(disabled, privacy: .public)")
+            // Mark the leftover retired so create() builds a fresh descriptor
+            // (a reused object cannot re-register the HiDPI mode family), but
+            // DO NOT disable it here: at this point it may be the only online
+            // screen, and disabling the last display kills WindowServer's
+            // hiservices XPC service (zero-display state). The headless
+            // promote step in commit() disables it only AFTER the replacement
+            // is online, which is safe. vsc_remember_disabled skips retired
+            // IDs, so teardown never resurrects it.
+            vsc_mark_retired(id)
+            displayLog.info("create.retire_leftover id=\(id, privacy: .public) marked=1 deferredDisable=1")
+            vdiag("adoptOrphan retire id=\(id) marked -> fresh create (disable deferred to commit)")
             return nil
         }
         let fallbackCfg = DisplayRecovery.fallback(of: cfg)
@@ -315,6 +333,7 @@ public final class VirtualDisplay {
             displayLog.info("create.promote.ok new=\(newID, privacy: .public) attempts=\(attempts, privacy: .public)")
             let disabled = vsc_disable_other_displays(newID)
             displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(disabled, privacy: .public) intent=\(cfg.headless, privacy: .public)")
+            vdiag("commit.headless new=\(newID) disabled=\(disabled) fallback=\(fallback) main=\(CGMainDisplayID())")
             // Promoting to main + disabling other screens commits a global
             // CGConfigureDisplay transaction. That transaction drops the
             // virtual display's HiDPI mode family entirely (only 1x modes
@@ -381,6 +400,7 @@ public final class VirtualDisplay {
             let applied = self.reapply(r, cfg, capacity: capacity)
             let id = vsc_display_id(r)
             let v = self.validate(id, cfg)
+            vdiag("upgrade.tick attempt=\(attempts) id=\(id) applied=\(applied) valid=\(v.valid) \(v.summary)")
             if v.valid {
                 _ = vsc_set_main_display(id)
                 let disabled = vsc_disable_other_displays(id)
@@ -471,7 +491,10 @@ public final class VirtualDisplay {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
-            guard let self, self.displayID == id else { return }
+            guard let self, self.displayID == id else {
+                vdiag("hidpi.timer skip self.id=\(self?.displayID ?? 0) expected=\(id)")
+                return
+            }
             if isTargetMode() {
                 if !watching {
                     watching = true

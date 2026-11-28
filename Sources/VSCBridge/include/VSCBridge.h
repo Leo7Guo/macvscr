@@ -75,7 +75,19 @@ int vsc_disable_other_displays(uint32_t keepDisplayID);
 /// is recorded so vsc_restore_displays() can bring it back on teardown; pass
 /// false for a permanent retire (a broken leftover must never resurrect on
 /// the next launch). Returns true on success.
+///
+/// WARNING: do NOT use this to retire the only online display — disabling the
+/// last screen drives WindowServer into a zero-display state and its
+/// hiservices XPC service dies. Use vsc_mark_retired() instead; the leftover
+/// is then disabled safely by vsc_disable_other_displays() once a replacement
+/// display is online.
 bool vsc_disable_display(uint32_t displayID, bool remember);
+
+/// Mark a broken leftover display as permanently retired WITHOUT disabling it.
+/// This keeps the current screen online (no zero-display XPC crash). A retired
+/// ID is skipped by vsc_remember_disabled(), so a later disable/recycle cycle
+/// or teardown restore can never resurrect it.
+void vsc_mark_retired(uint32_t displayID);
 
 /// Re-enable all displays previously disabled by vsc_disable_other_displays().
 /// Idempotent; safe to call when nothing was disabled.
