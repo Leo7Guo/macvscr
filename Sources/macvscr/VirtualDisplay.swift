@@ -603,6 +603,13 @@ public final class VirtualDisplay {
                         previousID: CGDirectDisplayID, previousWasHeadless: Bool,
                         fallback: Bool, started: CFAbsoluteTime,
                         session: CreateSession) -> Bool {
+        // Publish the new display as current BEFORE any policy work: the retry
+        // timer, watchdog and mirror helpers all guard on `config?.headless`
+        // and `displayID`, so leaving them stale makes every repair a no-op.
+        ref = newRef
+        displayID = newID
+        config = cfg
+
         // Bring up the new display before the old handle is released. Do NOT
         // force-promote to main here: the policy decides whether a real display
         // or the virtual one owns the menu bar, and promoting then immediately
@@ -633,9 +640,6 @@ public final class VirtualDisplay {
             }
         }
 
-        ref = newRef
-        displayID = newID
-        config = cfg
         // Report the config that is REALLY scanning out (fallback 1x may differ
         // from the requested 2x), so the tray persists what worked.
         if fallback { onEffectiveConfigChanged?(cfg) }
