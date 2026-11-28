@@ -15,9 +15,9 @@ final class TrayController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let display = VirtualDisplay()
 
-    /// Set when a checkbox inside the open menu changes state. Rebuilding the
-    /// menu while it is open swaps the instance and leaves stale items on
-    /// screen, so we defer the rebuild until menuDidClose fires.
+    /// Set when a DPI / configuration change needs a fresh menu. We close the
+    /// open menu and rebuild in menuDidClose, so stale items never stay on
+    /// screen and the next open always shows the committed state.
     private var menuNeedsRebuild = false
 
     /// User-defined presets (~/.macvscr/presets.json). Single source of truth
@@ -78,18 +78,17 @@ final class TrayController: NSObject, NSMenuDelegate {
         settings.setHiDPI = { [weak self] value in
             guard let self, self.hidpi != value else { return }
             self.hidpi = value
-            // A checkbox click happens inside the currently-open menu. Rebuild
-            // immediately would swap the menu instance and leave stale items
-            // drawn on screen. Apply now but defer the rebuild to menuDidClose,
-            // so the next open shows a fresh headline / checkmarks / DPI item.
+            // Apply first, then dismiss the menu. Rebuilding while it is open
+            // swaps the instance and leaves stale items drawn on screen, so
+            // the rebuild is deferred to menuDidClose.
             self.apply(rebuildMenu: false)
-            self.menuNeedsRebuild = true
+            self.closeMenuAfterChange()
         }
         settings.setHeadless = { [weak self] value in
             guard let self, VirtualDisplay.headlessSupported, self.headless != value else { return }
             self.headless = value
             self.apply(rebuildMenu: false)
-            self.menuNeedsRebuild = true
+            self.closeMenuAfterChange()
         }
         settings.setLaunchAtLogin = { [weak self] value in
             guard let self else { return false }
@@ -140,8 +139,15 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     // MARK: Menu
 
-    /// Rebuild once the menu closes after an in-place checkbox toggle. Called
-    /// as NSMenuDelegate so we never replace the menu while it is on screen.
+    /// Dismiss the open menu after a DPI / configuration change. The deferred
+    /// rebuild runs from menuDidClose, never while the menu is still on screen.
+    private func closeMenuAfterChange() {
+        menuNeedsRebuild = true
+        statusItem.menu?.cancelTracking()
+    }
+
+    /// Rebuild once the menu closes after an in-place change. Called as
+    /// NSMenuDelegate so we never replace the menu while it is on screen.
     func menuDidClose(_ menu: NSMenu) {
         guard menuNeedsRebuild else { return }
         menuNeedsRebuild = false
@@ -580,7 +586,8 @@ final class TrayController: NSObject, NSMenuDelegate {
         // Default behavior = Keep Logical: logical resolution stays; physical
         // pixels re-derive for the new scale.
         dpiPercent = (pct == 200) ? nil : pct
-        apply()
+        apply(rebuildMenu: false)
+        closeMenuAfterChange()
     }
 
     @objc func customDpi() {
@@ -629,7 +636,8 @@ final class TrayController: NSObject, NSMenuDelegate {
                                          height: Geometry.logicalFrom(physical: ph, scale: newScale))
         }
         // Keep Logical: logicalWidth/Height unchanged; scale change flows through apply().
-        apply()
+        apply(rebuildMenu: false)
+        closeMenuAfterChange()
     }
 
     @objc func quit() { shutdown(); NSApp.terminate(nil) }

@@ -2,9 +2,9 @@ import macvscrCore
 import AppKit
 
 /// A custom view placed inside a menu item, hosting the three configuration
-/// checkboxes. Because clicks land on the NSButtons themselves (not on a
-/// menu-item action), `NSMenu` does NOT close — so the user can tick/untick
-/// HiDPI, Headless and Launch at Login repeatedly in one visit.
+/// checkboxes. Clicks land on the NSButtons themselves (not on a menu-item
+/// action), so the controller decides when to dismiss: HiDPI and Headless
+/// toggles close the menu after applying; Launch at Login keeps it open.
 ///
 /// Each handler receives the desired state and returns the resulting state
 /// (so a failed toggle — e.g. a permission error — visually rolls back).
