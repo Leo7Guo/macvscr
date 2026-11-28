@@ -603,3 +603,70 @@ uint32_t vsc_online_virtual_display(void) {
     }
     return found;
 }
+
+#pragma mark - Physical display policy
+
+int vsc_list_displays(VSCDisplayInfo *out, int maxCount) {
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess) return 0;
+    CGDirectDisplayID *ids = (CGDirectDisplayID *)calloc(count, sizeof(CGDirectDisplayID));
+    if (!ids) return 0;
+    uint32_t online = 0;
+    if (CGGetOnlineDisplayList(count, ids, &online) != kCGErrorSuccess) {
+        free(ids);
+        return 0;
+    }
+    CGDirectDisplayID mainID = CGMainDisplayID();
+    int written = 0;
+    for (uint32_t i = 0; i < online; i++) {
+        CGDirectDisplayID d = ids[i];
+        if (!CGDisplayIsOnline(d)) continue;
+        if (out && written < maxCount) {
+            VSCDisplayInfo *info = &out[written];
+            info->id = (uint32_t)d;
+            info->vendor = CGDisplayVendorNumber(d);
+            info->model = CGDisplayModelNumber(d);
+            info->serial = CGDisplaySerialNumber(d);
+            info->active = CGDisplayIsActive(d) ? true : false;
+            info->builtin = CGDisplayIsBuiltin(d) ? true : false;
+            info->isVirtual = vsc_display_fingerprint_is_virtual(d) ? true : false;
+            info->isMain = (d == mainID) ? true : false;
+        }
+        written++;
+    }
+    free(ids);
+    return written;
+}
+
+bool vsc_set_display_mirror(uint32_t mirrorID, uint32_t sourceID) {
+    if (mirrorID == 0 || mirrorID == kCGNullDirectDisplay) return false;
+    CGDisplayConfigRef config = NULL;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+    CGDirectDisplayID src = (sourceID == 0) ? kCGNullDirectDisplay : (CGDirectDisplayID)sourceID;
+    CGError e = CGConfigureDisplayMirrorOfDisplay(config, (CGDirectDisplayID)mirrorID, src);
+    if (e == kCGErrorSuccess) {
+        CGError done = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        os_log_info(VSCLog(), "mirror.set mirror=%u source=%u done=%d", mirrorID, sourceID, done);
+        return done == kCGErrorSuccess;
+    }
+    CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    os_log_info(VSCLog(), "mirror.set mirror=%u source=%u err=%d", mirrorID, sourceID, e);
+    return false;
+}
+
+bool vsc_set_display_enabled(uint32_t displayID, bool enabled) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+    VSCSetDisplayEnabledFn setEnabled = vsc_set_display_enabled_fn();
+    if (!setEnabled) return false;
+    CGDisplayConfigRef config = NULL;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+    CGError e = setEnabled(config, (CGDirectDisplayID)displayID, enabled);
+    if (e == kCGErrorSuccess) {
+        CGError done = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        os_log_info(VSCLog(), "enabled.set id=%u enabled=%d done=%d", displayID, enabled ? 1 : 0, done);
+        return done == kCGErrorSuccess;
+    }
+    CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    os_log_info(VSCLog(), "enabled.set id=%u enabled=%d err=%d", displayID, enabled ? 1 : 0, e);
+    return false;
+}

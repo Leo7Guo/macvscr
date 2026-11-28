@@ -30,6 +30,23 @@ public final class VirtualDisplay {
     /// True when we have disabled other physical displays via the headless SPI.
     private var headlessActive = false
 
+    /// Display IDs we disabled by policy (mirror/real kept on, blacklist off).
+    /// Kept separate from the bridge's reversible list so teardown can restore
+    /// exactly what we touched, without resurrecting retired ghosts.
+    private var policyDisabledIDs: [CGDirectDisplayID] = []
+    /// Display IDs we mirrored onto the virtual display, to un-mirror on exit.
+    private var policyMirroredIDs: [CGDirectDisplayID] = []
+
+    /// User-authored display classification (mirror / real / disabled), loaded
+    /// fresh on every apply so menu edits take effect without a restart.
+    public var displayPolicy: DisplayPolicy = DisplayPolicyStore.load()
+
+    /// Fired whenever the display actually scanning out changes (fallback to
+    /// 1x at create time, or a later successful upgrade to HiDPI). The tray
+    /// persists this value so a restart reuses the resolution that really
+    /// worked instead of chasing a 2x mode that never registers.
+    public var onEffectiveConfigChanged: ((VirtualDisplayConfig) -> Void)?
+
     /// A created display whose promotion failed. Kept alive so the user can
     /// still switch to it manually instead of losing the only replacement.
     private var unclaimedRef: VSCDisplayRef?
@@ -60,6 +77,79 @@ public final class VirtualDisplay {
             if attempt < attempts { Thread.sleep(forTimeInterval: interval) }
         }
         return (false, attempts)
+    }
+
+    /// Re-apply the current policy from disk (called when the user edits a
+    /// display role in the menu). Does NOT recreate the virtual display, so
+    /// there is no mode-family teardown and no extra blink.
+    public func reapplyDisplayPolicy() {
+        guard let cfg = config, cfg.headless else { return }
+        // Undo only what this layer touched, then build a fresh plan.
+        restoreDisplayPolicy()
+        applyDisplayPolicy(cfg)
+    }
+
+    /// Enumerate online displays and build the headless plan. Virtual displays
+    /// (including our own) are never targets: mirroring or disabling the only
+    /// screen we own would re-create the zero-display crash.
+    private func applyDisplayPolicy(_ cfg: VirtualDisplayConfig) {
+        guard cfg.headless else { return }
+        let n = vsc_list_displays(nil, 0)
+        guard n > 0 else { return }
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+        let written = vsc_list_displays(&raw, Int32(n))
+        let displays: [DisplayPlan.Display] = raw.prefix(Int(written)).map { info in
+            DisplayPlan.Display(
+                id: info.id,
+                fingerprint: DisplayFingerprint(vendor: info.vendor,
+                                                model: info.model,
+                                                serial: info.serial),
+                isVirtual: info.isVirtual,
+                isBuiltin: info.builtin,
+                isMain: info.isMain)
+        }
+        displayPolicy = DisplayPolicyStore.load()
+        let plan = DisplayPlan.make(displays: displays, virtualID: displayID,
+                                    policy: displayPolicy, headless: true)
+        displayLog.info("policy.plan virtual=\(self.displayID, privacy: .public) mirror=\(plan.mirrorIDs, privacy: .public) real=\(plan.realIDs, privacy: .public) disable=\(plan.disableIDs, privacy: .public) main=\(plan.mainID, privacy: .public)")
+
+        // Decide main display FIRST, before any disable can take a screen
+        // offline. A real display owns the menu bar; the virtual display stays
+        // main only when there is no real display (classic headless).
+        _ = vsc_set_main_display(plan.mainID)
+
+        // Un-mirror anything that used to be a mirror but is now a real display,
+        // so it does not stay frozen on a copy of the virtual screen.
+        for id in policyMirroredIDs where !plan.mirrorIDs.contains(id) {
+            _ = vsc_set_display_mirror(id, 0)
+        }
+        var newMirrors: [CGDirectDisplayID] = []
+        for id in plan.mirrorIDs {
+            if vsc_set_display_mirror(id, displayID) { newMirrors.append(id) }
+        }
+        policyMirroredIDs = newMirrors
+
+        var newDisabled: [CGDirectDisplayID] = []
+        for id in plan.disableIDs {
+            // Un-mirror before disabling; a disabled mirror often comes back
+            // stuck in a mirror set on the next enable.
+            _ = vsc_set_display_mirror(id, 0)
+            if vsc_set_display_enabled(id, false) { newDisabled.append(id) }
+        }
+        policyDisabledIDs = newDisabled
+    }
+
+    /// Undo the policy changes above: un-mirror, re-enable, hand the virtual
+    /// display back the menu bar. Idempotent.
+    private func restoreDisplayPolicy() {
+        if !policyMirroredIDs.isEmpty {
+            for id in policyMirroredIDs { _ = vsc_set_display_mirror(id, 0) }
+            policyMirroredIDs.removeAll()
+        }
+        if !policyDisabledIDs.isEmpty {
+            for id in policyDisabledIDs { _ = vsc_set_display_enabled(id, true) }
+            policyDisabledIDs.removeAll()
+        }
     }
 
     @discardableResult
@@ -289,6 +379,7 @@ public final class VirtualDisplay {
         if oneX.valid {
             displayLog.error("create.adopt id=\(id, privacy: .public) modes=\(oneX.modeCount, privacy: .public) fallback=1x upgrade=blocked reason=\(exact.summary, privacy: .public)")
             adopt(id, cfg: fallbackCfg)
+            onEffectiveConfigChanged?(fallbackCfg)
             return true
         }
         displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild")
@@ -300,10 +391,9 @@ public final class VirtualDisplay {
         displayID = id
         config = cfg
         if cfg.headless {
-            _ = vsc_set_main_display(id)
-            let disabled = vsc_disable_other_displays(id)
-            displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(disabled, privacy: .public)")
-            // The promote + disable transaction above can drop the HiDPI mode
+            applyDisplayPolicy(cfg)
+            displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public)")
+            // The promote + policy transaction above can drop the HiDPI mode
             // family. An adopted display has no local ref to re-apply settings,
             // so re-select and let the retry timer keep trying in case modes
             // register slightly later.
@@ -320,20 +410,17 @@ public final class VirtualDisplay {
                         previousID: CGDirectDisplayID, previousWasHeadless: Bool,
                         fallback: Bool, started: CFAbsoluteTime,
                         session: CreateSession) -> Bool {
-        // Promote/fence the new display before the old handle is released.
+        // Bring up the new display before the old handle is released. Do NOT
+        // force-promote to main here: the policy decides whether a real display
+        // or the virtual one owns the menu bar, and promoting then immediately
+        // handing main back is exactly the blink the user wants to avoid.
         if cfg.headless {
-            let (promoted, attempts) = promoteWithRetry(newID)
-            guard promoted else {
-                // Keep the replacement alive so the user can switch to it
-                // manually instead of losing the only replacement.
-                unclaimedRef = newRef
-                displayLog.error("create.promote.fail new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) attempts=\(attempts, privacy: .public) keptNew=true old=\(previousID, privacy: .public)")
-                return false
-            }
-            displayLog.info("create.promote.ok new=\(newID, privacy: .public) attempts=\(attempts, privacy: .public)")
-            let disabled = vsc_disable_other_displays(newID)
-            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(disabled, privacy: .public) intent=\(cfg.headless, privacy: .public)")
-            vdiag("commit.headless new=\(newID) disabled=\(disabled) fallback=\(fallback) main=\(CGMainDisplayID())")
+            // displayID must be current before applyDisplayPolicy so the plan
+            // can exclude our own screen from mirror/disable targets.
+            displayID = newID
+            applyDisplayPolicy(cfg)
+            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public) mirrored=\(self.policyMirroredIDs.count, privacy: .public) intent=\(cfg.headless, privacy: .public)")
+            vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) fallback=\(fallback) main=\(CGMainDisplayID())")
             // Promoting to main + disabling other screens commits a global
             // CGConfigureDisplay transaction. That transaction drops the
             // virtual display's HiDPI mode family entirely (only 1x modes
@@ -344,11 +431,11 @@ public final class VirtualDisplay {
                 _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
             }
         } else if previousWasHeadless {
-            // Leaving headless: bring the physical screens back only after the
-            // replacement exists. restore() is another global transaction and
-            // can drop the mode family too, so re-assert HiDPI here as well.
-            _ = vsc_set_main_display(newID)
+            // Leaving headless: un-mirror and re-enable exactly what we touched
+            // (no blanket restore), then give the new display the menu bar.
+            restoreDisplayPolicy()
             vsc_restore_displays()
+            _ = vsc_set_main_display(newID)
             displayLog.info("create.restore new=\(newID, privacy: .public)")
             if !fallback {
                 _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.exit")
@@ -358,6 +445,9 @@ public final class VirtualDisplay {
         ref = newRef
         displayID = newID
         config = cfg
+        // Report the config that is REALLY scanning out (fallback 1x may differ
+        // from the requested 2x), so the tray persists what worked.
+        if fallback { onEffectiveConfigChanged?(cfg) }
         // Headless expresses configuration intent, not "we disabled something":
         // with zero physical displays disabled==0 but headless is still on.
         headlessActive = cfg.headless
@@ -408,6 +498,8 @@ public final class VirtualDisplay {
                 self.config = cfg
                 self.headlessActive = cfg.headless
                 displayLog.info("upgrade.ok new=\(id, privacy: .public) attempt=\(attempts, privacy: .public) applied=\(applied, privacy: .public) disabled=\(disabled, privacy: .public) uuid=\(self.displayUUID(id), privacy: .public)")
+                if cfg.headless { self.applyDisplayPolicy(cfg) }
+                self.onEffectiveConfigChanged?(cfg)
                 self.upgradeTimer?.cancel()
                 self.upgradeTimer = nil
             } else {
@@ -542,6 +634,7 @@ public final class VirtualDisplay {
     /// Bring back any other displays we disabled, once. Idempotent.
     private func restoreDisplaysIfNeeded() {
         if headlessActive {
+            restoreDisplayPolicy()
             vsc_restore_displays()
             headlessActive = false
         }
