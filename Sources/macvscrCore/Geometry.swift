@@ -63,6 +63,20 @@ public enum Geometry {
         return aspectFrom(factor: Double(width) / Double(height))
     }
 
+    /// Build an aspect from a raw factor without snapping. User presets store an
+    /// exact W/H; 852×843 is intended, not "close enough to 1:1".
+    public static func aspectFromExact(factor: Double) -> Aspect {
+        if let r = Ratio.allCases.first(where: { abs($0.factor - factor) < 0.0005 }) {
+            return .standard(r)
+        }
+        return .custom(factor: factor)
+    }
+
+    public static func aspectFromExact(width: UInt32, height: UInt32) -> Aspect {
+        guard height > 0 else { return .standard(.w16x9) }
+        return aspectFromExact(factor: Double(width) / Double(height))
+    }
+
     /// Build an aspect from a raw factor (snaps to a standard ratio if within tolerance).
     public static func aspectFrom(factor: Double) -> Aspect {
         if let r = Ratio.allCases.first(where: { abs($0.factor - factor) < 0.02 }) {

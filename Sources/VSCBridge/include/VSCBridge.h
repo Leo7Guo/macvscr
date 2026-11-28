@@ -32,12 +32,20 @@ typedef struct {
 /// outDisplayID != NULL, writes the new CGDirectDisplayID. `outApplied`
 /// (optional) receives the first `applySettings:` result. Returns NULL on
 /// failure (e.g. the private SPI changed shape on a future macOS).
-VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bool *outApplied);
+/// `extraWidths`/`extraHeights` (optional, `extraCount` entries) list additional
+/// 2x physical sizes pre-registered in the mode family at creation time, so a
+/// later switch only has to select an existing mode instead of rebuilding.
+VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg,
+                         const uint32_t *extraWidths, const uint32_t *extraHeights,
+                         uint32_t extraCount,
+                         uint32_t *outDisplayID, bool *outApplied);
 
 /// Re-apply settings to an existing virtual display instead of recreating it.
 /// Reusing the object avoids a WindowServer display reconfiguration (which
 /// makes a physical monitor blink) on every retry. Returns applySettings' result.
-bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg);
+bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg,
+                          const uint32_t *extraWidths, const uint32_t *extraHeights,
+                          uint32_t extraCount);
 
 /// Tear down the virtual display (releases the strong reference). NULL-safe.
 void vsc_destroy(VSCDisplayRef ref);

@@ -62,6 +62,19 @@ public final class PresetLibrary: ObservableObject {
         persist()
     }
 
+    /// Drag-reorder support: move `fromOffsets` before `toOffset` (SwiftUI
+    /// semantics) and persist the new order so the Resolution menu matches.
+    public func move(fromOffsets: IndexSet, toOffset: Int) {
+        guard !fromOffsets.isEmpty else { return }
+        var items = presets
+        let moving = fromOffsets.map { items[$0] }
+        for i in fromOffsets.sorted(by: >) { items.remove(at: i) }
+        let insertAt = max(0, min(items.count, toOffset - fromOffsets.filter { $0 < toOffset }.count))
+        items.insert(contentsOf: moving, at: insertAt)
+        presets = items
+        persist()
+    }
+
     // MARK: Lookup
 
     public func find(id: UUID) -> CustomPreset? { presets.first { $0.id == id } }

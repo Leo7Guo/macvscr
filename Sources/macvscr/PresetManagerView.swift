@@ -248,28 +248,29 @@ struct PresetManagerView: View {
         VStack(spacing: 0) {
             List(selection: $selectedID) {
                 ForEach(library.presets) { p in sidebarRow(p).tag(p.id) }
+                    .onMove { from, to in library.move(fromOffsets: from, toOffset: to) }
             }
             .listStyle(.sidebar)
             .safeAreaInset(edge: .bottom) { footerBar }
         }
         .alert(
-            "Delete \"\(pendingRemovalName)\"?",
+            L10n.s("Delete \"%@\"?").replacingOccurrences(of: "%@", with: pendingRemovalName),
             isPresented: Binding(
                 get: { pendingRemovalID != nil },
                 set: { if !$0 { pendingRemovalID = nil } }
             )
         ) {
-            Button("Delete", role: .destructive) { removeConfirmed() }
-            Button("Cancel", role: .cancel) { pendingRemovalID = nil }
+            Button(L10n.s("Delete"), role: .destructive) { removeConfirmed() }
+            Button(L10n.s("Cancel"), role: .cancel) { pendingRemovalID = nil }
         } message: {
-            Text("This preset will be removed from your library. This cannot be undone.")
+            Text(L10n.s("This preset will be removed from your library. This cannot be undone."))
         }
     }
 
     private func sidebarRow(_ p: CustomPreset) -> some View {
         let trimmed = p.name.trimmingCharacters(in: .whitespaces)
         return VStack(alignment: .leading, spacing: 1) {
-            Text(trimmed.isEmpty ? "Untitled" : trimmed).lineLimit(1)
+            Text(trimmed.isEmpty ? L10n.s("Untitled") : trimmed).lineLimit(1)
             Text(p.resolutionLabel)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
@@ -303,7 +304,7 @@ struct PresetManagerView: View {
             }
             .buttonStyle(.borderless)
             .imageScale(.medium)
-            .help("Add preset (uses current display settings)")
+            .help(L10n.s("Add preset (current screen settings)"))
 
             Button(action: confirmRemove) {
                 Image(systemName: "minus")
@@ -311,7 +312,7 @@ struct PresetManagerView: View {
             .buttonStyle(.borderless)
             .imageScale(.medium)
             .disabled(selectedID == nil)
-            .help("Remove selected preset")
+            .help(L10n.s("Delete selected preset"))
 
             Spacer()
         }
@@ -333,9 +334,12 @@ struct PresetManagerView: View {
 
     private func nextDefaultName() -> String {
         let taken = Set(library.presets.map { $0.name.trimmingCharacters(in: .whitespaces) })
+        func candidate(_ i: Int) -> String {
+            L10n.s("Preset %@").replacingOccurrences(of: "%@", with: "\(i)")
+        }
         var i = 1
-        while taken.contains("Custom Preset \(i)") { i += 1 }
-        return "Custom Preset \(i)"
+        while taken.contains(candidate(i)) { i += 1 }
+        return candidate(i)
     }
 
     /// Open the confirmation dialog for deleting the selected preset.
@@ -357,7 +361,7 @@ struct PresetManagerView: View {
         guard let id = pendingRemovalID,
               let p = library.find(id: id) else { return "" }
         let trimmed = p.name.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "Untitled" : trimmed
+        return trimmed.isEmpty ? L10n.s("Untitled") : trimmed
     }
 
     private func ensureSelection() {
@@ -406,7 +410,7 @@ private struct PresetDetailView: View {
 
     private var subtitle: String {
         if preview.active?.id == editor.id, let n = preview.secondsRemaining {
-            return "Previewing · reverts in \(n)s"
+            return String(format: L10n.s("Previewing · reverts in %@s"), "\(n)")
         }
         return editor.resolutionLabel
     }
@@ -418,7 +422,7 @@ private struct PresetDetailView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(
                     editor.name.trimmingCharacters(in: .whitespaces).isEmpty
-                        ? "Untitled Preset" : editor.name
+                        ? L10n.s("Untitled Preset") : editor.name
                 )
                 .font(.title2).fontWeight(.bold)
 
@@ -445,10 +449,11 @@ private struct PresetDetailView: View {
     }
 
     private var headerSubtitleLine: String {
-        var bits = ["Logical \(editor.logicalWidth)×\(editor.logicalHeight)"]
-        bits.append(editor.hidpi ? "Retina " + editor.densitySuffix : "Standard")
+        var bits = [String(format: L10n.s("Logical %@×%@"),
+                           "\(editor.logicalWidth)", "\(editor.logicalHeight)")]
+        bits.append(editor.hidpi ? "Retina " + editor.densitySuffix : L10n.s("Standard"))
         if let r = preview.secondsRemaining, preview.active?.id == editor.id {
-            bits.append("Previewing · \(r)s")
+            bits.append(String(format: L10n.s("Previewing · %@s"), "\(r)"))
         }
         return bits.joined(separator: "  ·  ")
     }
@@ -467,9 +472,9 @@ private struct PresetDetailView: View {
                 }
             } label: {
                 if saveFlash {
-                    Label("Saved", systemImage: "checkmark")
+                    Label(L10n.s("Saved"), systemImage: "checkmark")
                 } else {
-                    Label("Save", systemImage: "square.and.arrow.down")
+                    Label(L10n.s("Save"), systemImage: "square.and.arrow.down")
                 }
             }
             .labelStyle(IconLeadingLabelStyle())
@@ -482,14 +487,15 @@ private struct PresetDetailView: View {
                 )
             )
             .disabled(!saveFlash && !isDirty)
-            .help("Save the preset definition (does not change the display)")
+            .help(L10n.s("Save the preset definition (does not change the display)"))
 
             if isPreviewing {
                 Button {
                     onRevert()
                 } label: {
                     Label(
-                        "Revert (\(preview.secondsRemaining ?? 0)s)",
+                        String(format: L10n.s("Revert (%@s)"),
+                               "\(preview.secondsRemaining ?? 0)"),
                         systemImage: "arrow.uturn.backward")
                 }
                 .labelStyle(IconLeadingLabelStyle())
@@ -501,13 +507,13 @@ private struct PresetDetailView: View {
                         namespace: headerGlassNamespace
                     )
                 )
-                .help("Cancel this preview and restore the previous configuration")
+                .help(L10n.s("Cancel this preview and restore the previous configuration"))
                 .transition(.opacity.combined(with: .scale))
 
                 Button {
                     onConfirm(snapshot)
                 } label: {
-                    Label("Confirm", systemImage: "checkmark.circle.fill")
+                    Label(L10n.s("Confirm"), systemImage: "checkmark.circle.fill")
                 }
                 .labelStyle(IconLeadingLabelStyle())
                 .modifier(
@@ -518,13 +524,13 @@ private struct PresetDetailView: View {
                         namespace: headerGlassNamespace
                     )
                 )
-                .help("Keep this configuration: save the preset and apply permanently")
+                .help(L10n.s("Keep this configuration: save the preset and apply permanently"))
                 .transition(.opacity.combined(with: .scale))
             } else {
                 Button {
                     onApply(snapshot)
                 } label: {
-                    Label("Apply", systemImage: "play.fill")
+                    Label(L10n.s("Apply"), systemImage: "play.fill")
                 }
                 .labelStyle(IconLeadingLabelStyle())
                 .modifier(
@@ -535,7 +541,7 @@ private struct PresetDetailView: View {
                         namespace: headerGlassNamespace
                     )
                 )
-                .help("Preview on the display for 10 seconds")
+                .help(L10n.s("Preview on the display for 10 seconds"))
                 .transition(.opacity.combined(with: .scale))
             }
         }
@@ -550,44 +556,44 @@ private struct PresetDetailView: View {
     private var form: some View {
         Form {
             Section {
-                TextField("Name", text: $editor.name)
+                TextField(L10n.s("Name"), text: $editor.name)
             } header: {
-                Text("Name")
+                Text(L10n.s("Name"))
             } footer: {
-                Text("Shown in the tray menu. Names may repeat.").font(.caption)
+                Text(L10n.s("Shown in the tray menu. Names may repeat.")).font(.caption)
             }
 
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Width").font(.caption).foregroundStyle(.secondary)
-                        TextField("Width", value: Binding(
+                        Text(L10n.s("Width")).font(.caption).foregroundStyle(.secondary)
+                        TextField(L10n.s("Width"), value: Binding(
                             get: { editor.logicalWidth },
                             set: { editor.setWidth($0) }
                         ), format: .number)
                             .textFieldStyle(.roundedBorder)
-                            .help(editor.lockAspect ? "Height follows aspect" : "")
+                            .help(editor.lockAspect ? L10n.s("Height follows aspect") : "")
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Height").font(.caption).foregroundStyle(.secondary)
-                        TextField("Height", value: Binding(
+                        Text(L10n.s("Height")).font(.caption).foregroundStyle(.secondary)
+                        TextField(L10n.s("Height"), value: Binding(
                             get: { editor.logicalHeight },
                             set: { editor.setHeight($0) }
                         ), format: .number)
                             .textFieldStyle(.roundedBorder)
                     }
                 }
-                Toggle("Lock aspect ratio", isOn: $editor.lockAspect).toggleStyle(.switch)
+                Toggle(L10n.s("Lock aspect ratio"), isOn: $editor.lockAspect).toggleStyle(.switch)
             } header: {
-                Text("Resolution")
+                Text(L10n.s("Resolution"))
             } footer: {
-                Text(
-                    "Logical pixels. Physical = \(editor.physicalWidth)×\(editor.physicalHeight)."
-                ).font(.caption)
+                Text(String(format: L10n.s("Logical pixels. Physical = %@×%@."),
+                            "\(editor.physicalWidth)", "\(editor.physicalHeight)"))
+                    .font(.caption)
             }
 
             Section {
-                Picker("Preset ratio", selection: Binding(
+                Picker(L10n.s("Preset ratio"), selection: Binding(
                     get: {
                         if case .standard(let r) = editor.aspect { return r.rawValue }
                         return "__custom__"
@@ -603,7 +609,7 @@ private struct PresetDetailView: View {
                         Text(r.label).tag(r.rawValue)
                     }
                     Divider()
-                    Text("Custom · \(Geometry.reducedRatio(width: editor.logicalWidth, height: editor.logicalHeight))")
+                    Text("\(L10n.s("Custom")) · \(Geometry.reducedRatio(width: editor.logicalWidth, height: editor.logicalHeight))")
                         .tag("__custom__")
                 }
                 .pickerStyle(.menu).labelsHidden()
@@ -613,34 +619,37 @@ private struct PresetDetailView: View {
                     Text(":").foregroundStyle(.secondary)
                     ratioField(value: ratioDenominatorBinding)
                     Spacer(minLength: 12)
-                    Picker("Anchor", selection: $keepWidth) {
-                        Text("Keep Width").tag(true)
-                        Text("Keep Height").tag(false)
+                    Picker(L10n.s("Anchor"), selection: $keepWidth) {
+                        Text(L10n.s("Keep Width")).tag(true)
+                        Text(L10n.s("Keep Height")).tag(false)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 200)
                 }
             } header: {
-                Text("Aspect")
+                Text(L10n.s("Aspect"))
             } footer: {
                 Text(
-                    "Pick a standard ratio, or enter W:H. Keep Width/Height chooses which dimension stays fixed."
+                    L10n.s("Pick a standard ratio, or enter W:H. Keep Width/Height chooses which dimension stays fixed.")
                 ).font(.caption)
             }
 
             Section {
-                Toggle("HiDPI / Retina", isOn: $editor.hidpi).toggleStyle(.switch)
+                Toggle(L10n.s("HiDPI / Retina"), isOn: $editor.hidpi).toggleStyle(.switch)
                 if editor.hidpi {
                     CustomDpiForm(model: editor)
                 }
             } header: {
-                Text("Density")
+                Text(L10n.s("Density"))
             } footer: {
                 if editor.hidpi {
-                    Text("Logical \(editor.logicalWidth)×\(editor.logicalHeight) → physical \(editor.physicalWidth)×\(editor.physicalHeight). \(dpiFooter())").font(.caption)
+                    Text(String(format: L10n.s("Logical %@×%@ → physical %@×%@. %@"),
+                                String(editor.logicalWidth), String(editor.logicalHeight),
+                                String(editor.physicalWidth), String(editor.physicalHeight),
+                                dpiFooter())).font(.caption)
                 } else {
-                    Text("Doubles physical pixels for a Retina panel identity.").font(.caption)
+                    Text(L10n.s("Doubles physical pixels for a Retina panel identity.")).font(.caption)
                 }
             }
         }
@@ -911,15 +920,15 @@ private struct EmptyDetail: View {
                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
 #endif
 
-            Text("No Preset Selected").font(.headline).foregroundStyle(.secondary)
+            Text(L10n.s("No preset selected")).font(.headline).foregroundStyle(.secondary)
             Text(
-                "Add a preset with + to get started. New presets use the current display settings."
+                L10n.s("Add a preset with + to get started. New presets use the current display settings.")
             )
             .font(.subheadline).foregroundStyle(.tertiary)
             .multilineTextAlignment(.center).padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Custom Presets")
+        .navigationTitle(L10n.s("Presets"))
     }
 }
 
@@ -938,7 +947,7 @@ private struct CustomDpiForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("DPI scaling").font(.caption).foregroundStyle(.secondary)
+            Text(L10n.s("DPI scaling")).font(.caption).foregroundStyle(.secondary)
             // [250]%   ………   Keep Physical | Keep Logical
             HStack(spacing: 12) {
                 HStack(spacing: 2) {
@@ -953,8 +962,8 @@ private struct CustomDpiForm: View {
                 }
                 Spacer(minLength: 12)
                 Picker("", selection: $model.dpiKeepPhysical) {
-                    Text("Keep Physical").tag(true)
-                    Text("Keep Logical").tag(false)
+                    Text(L10n.s("Keep Physical")).tag(true)
+                    Text(L10n.s("Keep Logical")).tag(false)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -971,6 +980,11 @@ private struct CustomDpiForm: View {
     private var resultLine: String {
         let ppi = model.ppi
         let (w, h) = model.screenMM
-        return "physical \(model.physicalWidth)×\(model.physicalHeight) · logical \(model.logicalWidth)×\(model.logicalHeight) · \(Int(ppi)) ppi · \(String(format: "%.1f", w / 10))×\(String(format: "%.1f", h / 10)) cm"
+        return String(
+            format: L10n.s("physical %@ · logical %@ · %@ · %@"),
+            "\(model.physicalWidth)×\(model.physicalHeight)",
+            "\(model.logicalWidth)×\(model.logicalHeight)",
+            "\(Int(ppi)) ppi",
+            "\(String(format: "%.1f", w / 10))×\(String(format: "%.1f", h / 10)) cm")
     }
 }

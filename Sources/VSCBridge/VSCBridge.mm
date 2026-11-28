@@ -204,7 +204,25 @@ bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
 /// requested. Shared by creation and in-place retries so retries never have to
 /// recreate the CGVirtualDisplay (which reconfigures WindowServer and makes a
 /// physical monitor blink).
-static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg) {
+static void vsc_add_mode_pair(NSMutableArray *modes, NSMutableSet *seen,
+                              uint32_t pw, uint32_t ph, double refresh) {
+    if (pw == 0 || ph == 0) return;
+    NSString *key = [NSString stringWithFormat:@"%ux%u", pw, ph];
+    if (![seen containsObject:key]) {
+        [seen addObject:key];
+        [modes addObject:[[CGVirtualDisplayMode alloc] initWithWidth:pw height:ph refreshRate:refresh]];
+    }
+    uint32_t lw = pw / 2, lh = ph / 2;
+    NSString *lkey = [NSString stringWithFormat:@"%ux%u", lw, lh];
+    if (lw > 0 && lh > 0 && ![seen containsObject:lkey]) {
+        [seen addObject:lkey];
+        [modes addObject:[[CGVirtualDisplayMode alloc] initWithWidth:lw height:lh refreshRate:refresh]];
+    }
+}
+
+static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
+                             const uint32_t *extraWidths, const uint32_t *extraHeights,
+                             uint32_t extraCount) {
     if (!vd || !cfg) return NO;
 
     CGVirtualDisplaySettings *s = [[CGVirtualDisplaySettings alloc] init];
@@ -212,25 +230,35 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg) 
     // backing scale is encoded by the mode list (full physical + a "logical"
     // mode at physical/scale). 1.5×+ reads as HiDPI to the system.
     double scale = cfg->scale > 0 ? cfg->scale : 2.0;
-    s.hiDPI = scale >= 1.5 ? 1 : 0;
+    s.hiDPI = (scale >= 1.5 || extraCount > 0) ? 1 : 0;
+    NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     CGVirtualDisplayMode *full =
         [[CGVirtualDisplayMode alloc] initWithWidth:cfg->width height:cfg->height refreshRate:cfg->refreshRate];
+    [modes addObject:full];
+    [seen addObject:[NSString stringWithFormat:@"%ux%u", cfg->width, cfg->height]];
     if (scale > 1.0) {
         // Logical mode = physical ÷ scale. At scale 2 this is the classic
         // Retina half-mode (logical = physical/2). scale 1.5 → physical/1.5, etc.
         uint32_t lw = (uint32_t)llround(cfg->width / scale);
         uint32_t lh = (uint32_t)llround(cfg->height / scale);
-        CGVirtualDisplayMode *logical = [[CGVirtualDisplayMode alloc]
-            initWithWidth:lw height:lh refreshRate:cfg->refreshRate];
-        s.modes = @[full, logical];
-    } else {
-        s.modes = @[full];
+        NSString *lkey = [NSString stringWithFormat:@"%ux%u", lw, lh];
+        if (![seen containsObject:lkey]) {
+            [seen addObject:lkey];
+            [modes addObject:[[CGVirtualDisplayMode alloc] initWithWidth:lw height:lh refreshRate:cfg->refreshRate]];
+        }
     }
+    // Pre-register every common 2x pair so later switches are pure mode
+    // selection (no re-apply, no rebuild, stable UUID).
+    for (uint32_t i = 0; i < extraCount; i++) {
+        vsc_add_mode_pair(modes, seen, extraWidths[i], extraHeights[i], cfg->refreshRate);
+    }
+    s.modes = modes;
     BOOL applied = [vd applySettings:s];
-    os_log_info(VSCLog(), "applySettings id=%u ok=%d hiDPI=%d modes=%lu physical=%ux%u logical=%ux%u",
+    os_log_info(VSCLog(), "applySettings id=%u ok=%d hiDPI=%d modes=%lu physical=%ux%u logical=%ux%u extra=%u",
                 vd.displayID, applied, s.hiDPI, (unsigned long)s.modes.count,
                 cfg->width, cfg->height,
-                (unsigned)(cfg->width / scale), (unsigned)(cfg->height / scale));
+                (unsigned)(cfg->width / scale), (unsigned)(cfg->height / scale), extraCount);
 
     // macOS does NOT reliably auto-select the HiDPI mode: it frequently picks
     // the 1x "full" mode instead, so every UI element renders at half size even
@@ -268,16 +296,23 @@ static void vsc_rebuild_hidpi_after_transaction(CGVirtualDisplay *vd,
                 vd.displayID, cfg->width, cfg->height, targetW, targetH);
     // applySettings re-registers the mode family; vsc_apply_config then selects
     // 2x with bounded retry, so one call is enough here.
-    vsc_apply_config(vd, cfg);
+    vsc_apply_config(vd, cfg, NULL, NULL, 0);
 }
 
-VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bool *outApplied) {
+VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg,
+                         const uint32_t *extraWidths, const uint32_t *extraHeights,
+                         uint32_t extraCount,
+                         uint32_t *outDisplayID, bool *outApplied) {
     if (!cfg || cfg->width == 0 || cfg->height == 0) return NULL;
 
     NSString *name = [NSString stringWithUTF8String:cfg->name ?: "Virtual Display"];
 
     uint32_t maxW = cfg->maxWidth > 0 ? cfg->maxWidth : cfg->width;
     uint32_t maxH = cfg->maxHeight > 0 ? cfg->maxHeight : cfg->height;
+    for (uint32_t i = 0; i < extraCount && extraWidths && extraHeights; i++) {
+        if (extraWidths[i] > maxW) maxW = extraWidths[i];
+        if (extraHeights[i] > maxH) maxH = extraHeights[i];
+    }
     if (maxW < cfg->width) maxW = cfg->width;
     if (maxH < cfg->height) maxH = cfg->height;
 
@@ -295,7 +330,7 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bo
     CGVirtualDisplay *vd = [[CGVirtualDisplay alloc] initWithDescriptor:d];
     if (!vd || vd.displayID == kCGNullDirectDisplay) return NULL;
 
-    BOOL applied = vsc_apply_config(vd, cfg);
+    BOOL applied = vsc_apply_config(vd, cfg, extraWidths, extraHeights, extraCount);
 
     // Post-processing. In normal mode keep the dummy an independent extended
     // display (not a mirror, not stealing main). In headless mode the caller
@@ -326,12 +361,14 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg, uint32_t *outDisplayID, bo
     return (VSCDisplayRef)box;
 }
 
-bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg) {
+bool vsc_reapply_settings(VSCDisplayRef ref, const VSCDisplayConfig *cfg,
+                          const uint32_t *extraWidths, const uint32_t *extraHeights,
+                          uint32_t extraCount) {
     if (!ref || !cfg) return false;
     struct VSCDisplay *box = (struct VSCDisplay *)ref;
     if (!box->bridged) return false;
     CGVirtualDisplay *vd = (__bridge CGVirtualDisplay *)box->bridged;
-    return vsc_apply_config(vd, cfg) ? true : false;
+    return vsc_apply_config(vd, cfg, extraWidths, extraHeights, extraCount) ? true : false;
 }
 
 void vsc_destroy(VSCDisplayRef ref) {

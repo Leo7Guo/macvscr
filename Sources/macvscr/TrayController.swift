@@ -60,7 +60,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         statusItem.button?.image?.isTemplate = true
 
         logicalWidth = initial.logicalWidth
-        aspect = Geometry.aspectFrom(width: initial.logicalWidth, height: initial.logicalHeight)
+        aspect = Geometry.aspectFromExact(width: initial.logicalWidth, height: initial.logicalHeight)
         hidpi = initial.hidpi
         dpiPercent = initial.dpiPercent
         headless = initial.headless
@@ -78,18 +78,46 @@ final class TrayController: NSObject, NSMenuDelegate {
             self.hidpi = effective.hidpi
             self.dpiPercent = effective.dpiPercent
             self.logicalWidth = effective.logicalWidth
-            self.aspect = Geometry.aspectFrom(width: effective.logicalWidth,
+            self.aspect = Geometry.aspectFromExact(width: effective.logicalWidth,
                                               height: effective.logicalHeight)
             self.persist(effective)
             self.rebuildMenu()
             self.syncSettings()
         }
+        display.onRepairFailure = { [weak self] body in
+            self?.notify(title: L10n.s("Display repair stopped"), body: body)
+        }
         if display.create(initial) {
             let effective = display.config ?? initial
             applied = effective
-            // Only override the on-disk value when creation actually fell back
-            // to something other than what we loaded/asked for.
-            if effective != initial { persist(effective) }
+            // Always persist the geometry that actually went live, including
+            // a rebuild/rollback outcome, so the next boot restores it.
+            persist(effective)
+            displayLog.info("startup.persist source=\(effective == initial ? "requested" : "effective", privacy: .public) target=\(effective.logicalWidth, privacy: .public)x\(effective.logicalHeight, privacy: .public) hidpi=\(effective.hidpi, privacy: .public)")
+            if effective != initial, effective.hidpi != initial.hidpi {
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentStartupFallback(requested: initial, effective: effective)
+                }
+            }
+        } else {
+            // Persisted config could not go live. Only then fall back to the
+            // built-in 1280x800 MBP geometry, and say so — never silently.
+            let fallback = VirtualDisplayConfig(logicalWidth: 1280, logicalHeight: 800,
+                                               hidpi: true, name: "Virtual Display",
+                                               headless: initial.headless)
+            if initial != fallback, display.create(fallback) {
+                let effective = display.config ?? fallback
+                applied = effective
+                persist(effective)
+                displayLog.error("startup.fallback source=default target=\(effective.logicalWidth, privacy: .public)x\(effective.logicalHeight, privacy: .public) after=\(initial.logicalWidth, privacy: .public)x\(initial.logicalHeight, privacy: .public)")
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentStartupFallback(requested: initial, effective: effective)
+                }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentStartupNoDisplay(initial)
+                }
+            }
         }
         rebuildMenu()
 
@@ -117,8 +145,8 @@ final class TrayController: NSObject, NSMenuDelegate {
             let ok = LaunchAtLogin.setEnabled(value)
             if !ok {
                 let msg = value
-                    ? "Could not enable Launch at Login. Check permissions for ~/Library/LaunchAgents and ~/.macvscr."
-                    : "Could not disable Launch at Login. Check permissions for ~/Library/LaunchAgents."
+                    ? L10n.s("Could not enable Launch at Login. Check permissions for ~/Library/LaunchAgents and ~/.macvscr.")
+                    : L10n.s("Could not disable Launch at Login. Check permissions for ~/Library/LaunchAgents.")
                 let alert = NSAlert()
                 alert.messageText = msg
                 alert.alertStyle = .warning
@@ -188,7 +216,11 @@ final class TrayController: NSObject, NSMenuDelegate {
         menu.delegate = self
 
         let head = menu.addItem(
-            withTitle: "Active: \(logicalWidth)×\(logicalHeight)\(hidpi ? " " + densitySuffix : "")\(headless ? "  · Headless" : "")",
+            withTitle: String(
+                format: L10n.s("Active: %@×%@%@"),
+                "\(logicalWidth)", "\(logicalHeight)",
+                (hidpi ? " " + densitySuffix : "")
+                    + (headless ? "  · " + L10n.s("Headless") : "")),
             action: nil, keyEquivalent: "")
         head.isEnabled = false
 
@@ -200,33 +232,32 @@ final class TrayController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         // NSMenu renders its own submenu disclosure arrow, so no "▸" in titles.
-        let presets = menu.addItem(withTitle: "Presets", action: nil, keyEquivalent: "")
+        let presets = menu.addItem(withTitle: L10n.s("Resolution"), action: nil, keyEquivalent: "")
         presets.submenu = presetsSubmenu()
 
-        let widths = menu.addItem(withTitle: "Width", action: nil, keyEquivalent: "")
+        let widths = menu.addItem(withTitle: L10n.s("Width"), action: nil, keyEquivalent: "")
         widths.submenu = widthSubmenu()
 
-        let heights = menu.addItem(withTitle: "Height", action: nil, keyEquivalent: "")
+        let heights = menu.addItem(withTitle: L10n.s("Height"), action: nil, keyEquivalent: "")
         heights.submenu = heightSubmenu()
 
-        let ratios = menu.addItem(withTitle: "Aspect", action: nil, keyEquivalent: "")
+        let ratios = menu.addItem(withTitle: L10n.s("Aspect"), action: nil, keyEquivalent: "")
         ratios.submenu = ratioSubmenu()
 
         // DPI scaling submenu — only meaningful when HiDPI (Retina) is on.
         if hidpi {
-            let dpi = menu.addItem(withTitle: "DPI", action: nil, keyEquivalent: "")
+            let dpi = menu.addItem(withTitle: L10n.s("DPI"), action: nil, keyEquivalent: "")
             dpi.submenu = dpiSubmenu()
         }
 
         // Config: one submenu holding the three switches as live checkboxes in
         // a custom view. Clicks hit NSButtons, not menu items, so the menu stays
         // open for repeated tick/untick (see SettingsMenuView).
-        let config = menu.addItem(withTitle: "Config", action: nil, keyEquivalent: "")
+        let config = menu.addItem(withTitle: L10n.s("Config"), action: nil, keyEquivalent: "")
         config.submenu = configurationSubmenu()
-        config.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
 
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
+        let quit = menu.addItem(withTitle: L10n.s("Quit"), action: #selector(quit), keyEquivalent: "q")
         quit.target = self
 
         statusItem.menu = menu
@@ -265,14 +296,19 @@ final class TrayController: NSObject, NSMenuDelegate {
         // Refresh rate: lower Hz reduces the capture/encode load that remote
         // desktop software (ToDesk/VNC) puts on a HiDPI virtual screen.
         m.addItem(.separator())
-        let refresh = m.addItem(withTitle: "Refresh rate", action: nil, keyEquivalent: "")
+        let refresh = m.addItem(withTitle: L10n.s("Refresh rate"), action: nil, keyEquivalent: "")
         refresh.submenu = refreshRateSubmenu()
 
-        // Display roles: classify each physical screen as mirror / real /
-        // disabled. Auto classification detects HDMI dummy plugs by EDID.
+        // Blacklist / whitelist for physical screens. A dummy plug defaults to
+        // the blacklist (mirror only, never main / never part of resolution
+        // decisions); an unrecognised screen defaults to the whitelist.
         m.addItem(.separator())
-        let displays = m.addItem(withTitle: "Displays", action: nil, keyEquivalent: "")
+        let displays = m.addItem(withTitle: L10n.s("Displays"), action: nil, keyEquivalent: "")
         displays.submenu = displaysSubmenu()
+
+        m.addItem(.separator())
+        let language = m.addItem(withTitle: L10n.s("Language"), action: nil, keyEquivalent: "")
+        language.submenu = languageSubmenu()
         return m
     }
 
@@ -293,14 +329,14 @@ final class TrayController: NSObject, NSMenuDelegate {
             let sub = NSMenu(); sub.autoenablesItems = false
             item.submenu = sub
 
-            let auto = sub.addItem(withTitle: "Auto (\(DisplayClassifier.autoRole(for: fp).rawValue))",
+            let auto = sub.addItem(withTitle: L10n.s("Auto (%@)").replacingOccurrences(of: "%@", with: Self.roleTitle(DisplayClassifier.autoRole(for: fp))),
                                    action: #selector(setDisplayRole(_:)), keyEquivalent: "")
             auto.target = self
             auto.representedObject = ["id": fp.key, "role": "auto"]
             if policy.overrides[fp.key] == nil { auto.state = .on }
 
             for role in DisplayRole.allCases {
-                let r = sub.addItem(withTitle: role.rawValue.capitalized,
+                let r = sub.addItem(withTitle: Self.roleTitle(role),
                                     action: #selector(setDisplayRole(_:)), keyEquivalent: "")
                 r.target = self
                 r.representedObject = ["id": fp.key, "role": role.rawValue]
@@ -310,15 +346,53 @@ final class TrayController: NSObject, NSMenuDelegate {
         }
 
         if shown == 0 {
-            let none = m.addItem(withTitle: "No physical displays", action: nil, keyEquivalent: "")
+            let none = m.addItem(withTitle: L10n.s("No physical display"), action: nil, keyEquivalent: "")
             none.isEnabled = false
         } else {
             m.addItem(.separator())
-            let reset = m.addItem(withTitle: "Reset all to Auto",
+            let reset = m.addItem(withTitle: L10n.s("Restore All to Auto"),
                                   action: #selector(resetDisplayRoles), keyEquivalent: "")
             reset.target = self
         }
         return m
+    }
+
+    /// User-facing labels for the three persisted roles. "Blacklist" here means
+    /// "must not become main / must not take part in resolution decisions";
+    /// the dummy plug stays a mirror of the virtual screen, while a blacklisted
+    /// real screen is kept off.
+    private static func roleTitle(_ role: DisplayRole) -> String {
+        switch role {
+        case .real:     return L10n.s("Whitelist · normal")
+        case .mirror:   return L10n.s("Blacklist · mirror only")
+        case .disabled: return L10n.s("Blacklist · disabled")
+        }
+    }
+
+    /// Language submenu: Follow System / 简体中文 / English. Selecting rebuilds
+    /// every menu immediately; the choice is persisted in UserDefaults.
+    private func languageSubmenu() -> NSMenu {
+        let m = NSMenu()
+        let current = L10n.mode
+        let options: [(LanguageMode, String)] = [
+            (.system, L10n.s("Follow System")),
+            (.zhHans, L10n.zhHansName),
+            (.en, L10n.englishName),
+        ]
+        for (mode, title) in options {
+            let item = m.addItem(withTitle: title, action: #selector(setLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == current) ? .on : .off
+        }
+        return m
+    }
+
+    @objc private func setLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = LanguageMode(rawValue: raw) else { return }
+        L10n.mode = mode
+        rebuildMenu()
     }
 
     @objc private func setDisplayRole(_ sender: NSMenuItem) {
@@ -368,12 +442,23 @@ final class TrayController: NSObject, NSMenuDelegate {
     private func presetsSubmenu() -> NSMenu {
         let m = NSMenu(); m.autoenablesItems = false
 
-        // User presets first, so the everyday sizes are visible without
-        // scrolling or opening a nested section. Same items/actions as before;
-        // only the position in this list changed.
+        // Pinned default: mb13 is exactly 1280x800 @2x and is promoted to the        // top of "常用" (custom area), while keeping its original label and
+        // without adding a second entry. It is removed from the builtin list
+        // below so it appears exactly once.
+        let pinnedKey = Presets.pinnedDefaultKey
+        if let pinned = Presets.find(key: pinnedKey) {
+            let item = m.addItem(withTitle: pinned.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = pinned.key
+            if isActive(logicalW: pinned.logicalWidth, logicalH: pinned.logicalHeight, hidpi: pinned.hidpi) {
+                item.state = .on
+            }
+        }
+
+        // User presets next, so everyday sizes stay visible without scrolling.
         let customs = library.presets
         if customs.isEmpty {
-            let add = m.addItem(withTitle: "Add Custom Presets…", action: #selector(manageCustomPresets), keyEquivalent: "")
+            let add = m.addItem(withTitle: L10n.s("Add Preset…"), action: #selector(manageCustomPresets), keyEquivalent: "")
             add.target = self
             add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
         } else {
@@ -386,9 +471,9 @@ final class TrayController: NSObject, NSMenuDelegate {
                 }
             }
         }
-        m.addItem(.separator())
-
-        for p in Presets.all {
+        // No separators inside Resolution: user presets and builtins form one
+        // continuous, drag-ordered list.
+        for p in Presets.all where p.key != pinnedKey {
             let item = m.addItem(withTitle: p.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = p.key
@@ -398,8 +483,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         }
 
         if !customs.isEmpty {
-            m.addItem(.separator())
-            let manage = m.addItem(withTitle: "Manage Custom Presets…", action: #selector(manageCustomPresets), keyEquivalent: "")
+            let manage = m.addItem(withTitle: L10n.s("Manage Presets…"), action: #selector(manageCustomPresets), keyEquivalent: "")
             manage.target = self
             manage.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
         }
@@ -484,7 +568,9 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// the presets, it is checked and shows the value: "Custom: 3000".
     private func addCustomItem(to menu: NSMenu, action: Selector, isPreset: Bool, value: String) {
         menu.addItem(.separator())
-        let title = isPreset ? "Custom…" : (value.isEmpty ? "Custom" : "Custom: \(value)")
+        let title = isPreset ? L10n.s("Custom…")
+            : (value.isEmpty ? L10n.s("Custom")
+                             : String(format: L10n.s("Custom: %@"), value))
         let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
         item.target = self
         if !isPreset { item.state = .on }
@@ -511,7 +597,9 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// "Physical: W×H · aspect" with an appended "· @NNN%" only when a non-default
     /// DPI scaling is set.
     private func physicalHeadline() -> String {
-        var s = "Physical: \(physicalWidth)×\(physicalHeight)   ·  \(aspect.label)"
+        let aspectText = aspect.label == "custom" ? L10n.s("Custom") : aspect.label
+        var s = String(format: L10n.s("Physical: %@×%@   ·  %@"),
+                       "\(physicalWidth)", "\(physicalHeight)", aspectText)
         if let pct = dpiPercent, pct != 200 { s += "   ·  @\(pct)%" }
         s += "   ·  \(Int(refreshRate))Hz"
         return s
@@ -559,7 +647,8 @@ final class TrayController: NSObject, NSMenuDelegate {
         // Custom — checked when the current value isn't one of the presets.
         let isPreset = Self.dpiPresets.contains(cur)
         m.addItem(.separator())
-        let title = isPreset ? "Custom…" : "Custom: \(cur)%"
+        let title = isPreset ? L10n.s("Custom…")
+            : String(format: L10n.s("Custom: %@"), "\(cur)%")
         let custom = m.addItem(withTitle: title, action: #selector(customDpi), keyEquivalent: "")
         custom.target = self
         if !isPreset { custom.state = .on }
@@ -571,7 +660,7 @@ final class TrayController: NSObject, NSMenuDelegate {
     @objc func applyPreset(_ s: NSMenuItem) {
         guard let key = s.representedObject as? String, let p = Presets.find(key: key) else { return }
         logicalWidth = p.logicalWidth
-        aspect = Geometry.aspectFrom(width: p.logicalWidth, height: p.logicalHeight)
+        aspect = Geometry.aspectFromExact(width: p.logicalWidth, height: p.logicalHeight)
         hidpi = p.hidpi
         dpiPercent = nil   // built-in presets don't carry a DPI %; reset to default
         apply()
@@ -614,10 +703,10 @@ final class TrayController: NSObject, NSMenuDelegate {
         let hidpi = self.hidpi
         let suffix = self.densitySuffix
         let res = PromptPanel.run(
-            title: "Custom width",
-            message: "Enter a width in logical pixels.",
+            title: L10n.s("Custom width"),
+            message: L10n.s("Enter a width in logical pixels."),
             initial: "\(logicalWidth)",
-            checkbox: ("Lock aspect ratio", true),
+            checkbox: (L10n.s("Lock aspect ratio"), true),
             preview: { input, lock, _ in
                 guard let w = UInt32(input.trimmingCharacters(in: .whitespaces)) else { return nil }
                 let h = lock ? Geometry.height(forWidth: w, aspect: aspect) : oldHeight
@@ -625,7 +714,7 @@ final class TrayController: NSObject, NSMenuDelegate {
             })
         guard let s = res.value, let w = UInt32(s.trimmingCharacters(in: .whitespaces)) else { return }
         logicalWidth = w
-        if !res.checkbox { self.aspect = Geometry.aspectFrom(width: w, height: oldHeight) }
+        if !res.checkbox { self.aspect = Geometry.aspectFromExact(width: w, height: oldHeight) }
         apply()
     }
 
@@ -635,10 +724,10 @@ final class TrayController: NSObject, NSMenuDelegate {
         let hidpi = self.hidpi
         let suffix = self.densitySuffix
         let res = PromptPanel.run(
-            title: "Custom height",
-            message: "Enter a height in logical pixels.",
+            title: L10n.s("Custom height"),
+            message: L10n.s("Enter a height in logical pixels."),
             initial: "\(logicalHeight)",
-            checkbox: ("Lock aspect ratio", true),
+            checkbox: (L10n.s("Lock aspect ratio"), true),
             preview: { input, lock, _ in
                 guard let h = UInt32(input.trimmingCharacters(in: .whitespaces)) else { return nil }
                 let w = lock ? UInt32((Double(h) * aspect.factor).rounded()) : oldWidth
@@ -648,7 +737,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         if res.checkbox {
             logicalWidth = UInt32((Double(h) * aspect.factor).rounded())
         } else {
-            self.aspect = Geometry.aspectFrom(width: oldWidth, height: h)
+            self.aspect = Geometry.aspectFromExact(width: oldWidth, height: h)
         }
         apply()
     }
@@ -659,10 +748,10 @@ final class TrayController: NSObject, NSMenuDelegate {
         let hidpi = self.hidpi
         let suffix = self.densitySuffix
         let res = PromptPanel.run(
-            title: "Custom aspect",
-            message: "Enter an aspect as W:H (e.g. 21:9).",
+            title: L10n.s("Custom aspect"),
+            message: L10n.s("Enter an aspect as W:H (e.g. 21:9)."),
             initial: "21:9",
-            segment: (["Keep width", "Keep height"], 0),
+            segment: ([L10n.s("Keep width"), L10n.s("Keep height")], 0),
             preview: { input, _, seg in
                 let parts = input.replacingOccurrences(of: " ", with: "").split(separator: ":")
                 guard parts.count == 2, let a = Double(parts[0]), let b = Double(parts[1]), b > 0 else { return nil }
@@ -698,10 +787,12 @@ final class TrayController: NSObject, NSMenuDelegate {
         let pw = physicalWidth, ph = physicalHeight   // current physical (held if Keep Physical)
         let lw = logicalWidth, lh = logicalHeight     // current logical (held if Keep Logical)
         let res = PromptPanel.run(
-            title: "Custom DPI scaling",
-            message: "Now:  physical \(pw)×\(ph)\n         logical \(lw)×\(lh)\nEnter 100–400.",
+            title: L10n.s("Custom DPI scaling"),
+            message: String(
+                format: L10n.s("Now:  physical %@×%@\n         logical %@×%@\nEnter 100–400."),
+                "\(pw)", "\(ph)", "\(lw)", "\(lh)"),
             initial: "\(curPct)",
-            segment: (["Keep Physical", "Keep Logical"], 1),
+            segment: ([L10n.s("Keep Physical"), L10n.s("Keep Logical")], 1),
             suffix: "%",
             preview: { input, _, seg in
                 guard let pct = Int(input.trimmingCharacters(in: .whitespaces)),
@@ -735,7 +826,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         if res.segment == 0 {
             // Keep Physical: re-derive logical from the held physical count.
             logicalWidth = Geometry.logicalFrom(physical: pw, scale: newScale)
-            aspect = Geometry.aspectFrom(width: logicalWidth,
+            aspect = Geometry.aspectFromExact(width: logicalWidth,
                                          height: Geometry.logicalFrom(physical: ph, scale: newScale))
         }
         // Keep Logical: logicalWidth/Height unchanged; scale change flows through apply().
@@ -775,17 +866,48 @@ final class TrayController: NSObject, NSMenuDelegate {
             let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
             displayLog.info("apply.done ok=\(ok, privacy: .public) ms=\(ms, privacy: .public) target=\(target, privacy: .public)")
             if ok {
-                // Use what is truly scanning out (may be a 1x fallback) so a
-                // restart reuses it instead of re-requesting a mode that never
-                // registers. The effective-config callback already wrote this
-                // value; writing it again is harmless and idempotent.
+                // Persist what actually went live (post-verify), not merely the
+                // request: a rebuild that internally rolled back must not be
+                // recorded as the requested size.
                 let effective = display.config ?? cfg
                 applied = effective
                 persist(effective)
+                displayLog.info("apply.persist actual=\(effective.logicalWidth, privacy: .public)x\(effective.logicalHeight, privacy: .public) hidpi=\(effective.hidpi, privacy: .public)")
+            } else {
+                displayLog.error("apply.failed target=\(target, privacy: .public) keeping=\(self.applied?.logicalWidth ?? 0)x\(self.applied?.logicalHeight ?? 0)")
+                presentApplyFailure(target)
             }
         }
         if rebuildMenu { self.rebuildMenu() }
         syncSettings()
+    }
+
+    /// Explicit failure: "pick X, get X" or an error. Never silently downgrade.
+    /// Delivered as a non-modal notification so the menu stays usable.
+    private func presentApplyFailure(_ target: String) {
+        notify(title: L10n.s("Cannot switch to %@").replacingOccurrences(of: "%@", with: target),
+               body: L10n.s("Current screen unchanged."))
+    }
+
+    /// Startup could not register the requested HiDPI mode. Remote stays alive
+    /// on an explicitly reported 1x screen of the same logical size; the saved
+    /// config is intentionally left untouched so the next boot retries 2x.
+    private func presentStartupFallback(requested: VirtualDisplayConfig,
+                                        effective: VirtualDisplayConfig) {
+        notify(title: L10n.s("Target mode was not registered"),
+               body: L10n.s("Current screen unchanged."))    }
+
+    /// No virtual display could be created at all. Say exactly what is left.
+    private func presentStartupNoDisplay(_ requested: VirtualDisplayConfig) {
+        notify(title: L10n.s("Cannot create virtual display"),
+               body: L10n.s("Current screen unchanged."))
+    }
+
+    private func notify(title: String, body: String) {
+        let n = NSUserNotification()
+        n.title = title
+        n.informativeText = body
+        NSUserNotificationCenter.default.deliver(n)
     }
 
     // MARK: Preview (10s auto-revert, driven from the management window)
@@ -820,7 +942,7 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// committed config: stops the timer, updates `applied` + persistence.
     func commitPreview(_ p: CustomPreset) {
         logicalWidth = p.logicalWidth
-        aspect = Geometry.aspectFrom(width: p.logicalWidth, height: p.logicalHeight)
+        aspect = Geometry.aspectFromExact(width: p.logicalWidth, height: p.logicalHeight)
         hidpi = p.hidpi
         dpiPercent = p.dpiPercent
         preview.clear()

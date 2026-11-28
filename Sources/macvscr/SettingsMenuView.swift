@@ -9,9 +9,9 @@ import AppKit
 /// Each handler receives the desired state and returns the resulting state
 /// (so a failed toggle — e.g. a permission error — visually rolls back).
 final class SettingsMenuView: NSView {
-    private let hiButton = SettingsMenuView.checkbox("HiDPI / Retina @2x", tag: 1)
-    private let headlessButton = SettingsMenuView.checkbox("Headless (main + disable others)", tag: 2)
-    private let loginButton = SettingsMenuView.checkbox("Launch at Login", tag: 3)
+    private let hiButton = SettingsMenuView.checkbox(L10n.s("HiDPI / Retina @2x"), tag: 1)
+    private let headlessButton = SettingsMenuView.checkbox(L10n.s("Headless (main + disable others)"), tag: 2)
+    private let loginButton = SettingsMenuView.checkbox(L10n.s("Launch at Login"), tag: 3)
 
     var onHiDPI: ((Bool) -> Bool)?
     var onHeadless: ((Bool) -> Bool)?
@@ -21,14 +21,14 @@ final class SettingsMenuView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 96))
 
         hiButton.state = hidpi ? .on : .off
-        hiButton.toolTip = "Render the virtual display at Retina density."
+        hiButton.toolTip = L10n.s("Render the virtual display at Retina density.")
         headlessButton.state = headless ? .on : .off
         headlessButton.isEnabled = headlessSupported
         if !headlessSupported {
-            headlessButton.toolTip = "Not supported on this macOS version (private display API unavailable)."
+            headlessButton.toolTip = L10n.s("Not supported on this macOS version (private display API unavailable).")
         }
         loginButton.state = launch ? .on : .off
-        loginButton.toolTip = "Start macvscr automatically after you log in."
+        loginButton.toolTip = L10n.s("Start macvscr automatically after you log in.")
 
         for button in [hiButton, headlessButton, loginButton] {
             button.target = self

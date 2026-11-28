@@ -24,8 +24,31 @@ func vdiag(_ s: String) {
 /// them back — otherwise there would be a moment with zero active screens.
 public final class VirtualDisplay {
     private var ref: VSCDisplayRef?
+    /// Descriptor backing ceiling of `ref`; lets a smaller geometry be applied
+    /// in place instead of destroying and rebuilding the only virtual display.
+    private var refCapacity: (UInt32, UInt32)?
+    /// 2x physical sizes pre-registered in the current descriptor's mode family.
+    /// Switching to one of these only selects an existing mode.
+    private var modeFamily: [(UInt32, UInt32)] = []
+    /// Common 2x sizes pre-registered at creation so live switches never need a
+    /// rebuild. The envelope is 2560x2048, enough for every 16:10 / portrait
+    /// preset up to 1280x1000 logical.
+    private static let commonModes: [(UInt32, UInt32)] = [
+        (2560, 1600),   // 1280x800 @2x (MBP)
+        (1920, 1508),   // 960x754 @2x  (UU 1/2)
+        (1704, 2010),   // 852x1005 @2x (UU 1/3)
+        (1920, 1528),   // 960x764 @2x  (RD 1/2)
+        (1704, 2036),   // 852x1018 @2x (RD 1/3)
+        (2560, 1440),   // 1280x720 @2x
+        (1920, 1080),   // 960x540 @2x
+    ]
     public private(set) var displayID: CGDirectDisplayID = 0
     public private(set) var config: VirtualDisplayConfig?
+
+    /// Set when mirroring the dummy plug demonstrably drops the requested
+    /// HiDPI mode. 2x always wins: the mirror is rolled back and not retried
+    /// until the user changes the display policy explicitly.
+    private var mirrorSuppressed = false
 
     /// True when we have disabled other physical displays via the headless SPI.
     private var headlessActive = false
@@ -47,6 +70,12 @@ public final class VirtualDisplay {
     /// set. A low-frequency watchdog repairs mirror/main without recreating the
     /// virtual display, so capture stays stable.
     private var policyWatchdog: DispatchSourceTimer?
+    /// Consecutive failed watchdog repairs. Backoff grows and repair stops
+    /// after a cap so a permanently failing mirror cannot blink forever.
+    private var policyRepairFailures = 0
+    private var policyRepairDelay: TimeInterval = 4
+    private var policyGaveUp = false
+    private static let policyRepairMaxFailures = 5
 
     /// User-authored display classification (mirror / real / disabled), loaded
     /// fresh on every apply so menu edits take effect without a restart.
@@ -57,6 +86,9 @@ public final class VirtualDisplay {
     /// persists this value so a restart reuses the resolution that really
     /// worked instead of chasing a 2x mode that never registers.
     public var onEffectiveConfigChanged: ((VirtualDisplayConfig) -> Void)?
+    /// Fired once when automatic mirror/main repair gives up, so the tray can
+    /// report it without any further display transactions.
+    public var onRepairFailure: ((String) -> Void)?
 
     /// A created display whose promotion failed. Kept alive so the user can
     /// still switch to it manually instead of losing the only replacement.
@@ -64,10 +96,6 @@ public final class VirtualDisplay {
 
     /// Retries the HiDPI mode selection while WindowServer registers it.
     private var hidpiRetry: DispatchSourceTimer?
-
-    /// Background attempts to upgrade a 1x fallback back to the requested HiDPI
-    /// config once the window server is willing to register the mode.
-    private var upgradeTimer: DispatchSourceTimer?
 
     /// Whether the private SPI needed for headless mode exists on this macOS.
     public static var headlessSupported: Bool { vsc_headless_supported() }
@@ -97,6 +125,8 @@ public final class VirtualDisplay {
         guard let cfg = config, cfg.headless else { return }
         policyRetry?.cancel()
         policyRetry = nil
+        // An explicit user role edit is allowed to try mirroring again.
+        mirrorSuppressed = false
         // Undo only what this layer touched, then build a fresh plan.
         restoreDisplayPolicy()
         applyDisplayPolicy(cfg)
@@ -124,22 +154,25 @@ public final class VirtualDisplay {
         displayPolicy = DisplayPolicyStore.load()
         let plan = DisplayPlan.make(displays: displays, virtualID: displayID,
                                     policy: displayPolicy, headless: true)
-        displayLog.info("policy.plan virtual=\(self.displayID, privacy: .public) mirror=\(plan.mirrorIDs, privacy: .public) real=\(plan.realIDs, privacy: .public) disable=\(plan.disableIDs, privacy: .public) main=\(plan.mainID, privacy: .public)")
+        // 2x always wins: once a mirror was proven to drop the HiDPI mode, do
+        // not retry it until the user explicitly edits the display policy.
+        let mirrorTargets = mirrorSuppressed ? [] : plan.mirrorIDs
+        displayLog.info("policy.plan virtual=\(self.displayID, privacy: .public) mirror=\(mirrorTargets, privacy: .public) real=\(plan.realIDs, privacy: .public) disable=\(plan.disableIDs, privacy: .public) main=\(plan.mainID, privacy: .public) suppressed=\(self.mirrorSuppressed, privacy: .public)")
 
         // Un-mirror anything that used to be a mirror but is now a real display,
         // so it does not stay frozen on a copy of the virtual screen.
-        for id in policyMirroredIDs where !plan.mirrorIDs.contains(id) {
+        for id in policyMirroredIDs where !mirrorTargets.contains(id) {
             _ = vsc_set_display_mirror(id, 0)
         }
         var newMirrors: [CGDirectDisplayID] = []
-        for id in plan.mirrorIDs {
+        for id in mirrorTargets {
             if vsc_set_display_mirror(id, displayID) { newMirrors.append(id) }
         }
         policyMirroredIDs = newMirrors
 
         // If any mirror target failed, retry shortly — the dummy plug may still
         // have been coming online when we first tried.
-        if newMirrors.count < plan.mirrorIDs.count {
+        if newMirrors.count < mirrorTargets.count {
             startPolicyRetryIfNeeded()
         } else {
             policyRetry?.cancel()
@@ -159,7 +192,7 @@ public final class VirtualDisplay {
         // mirror call get rejected while WindowServer is still settling the
         // main-display change. A real display owns the menu bar when present;
         // otherwise the virtual display stays main (classic headless).
-        _ = vsc_set_main_display(plan.mainID)
+        _ = promoteWithRetry(plan.mainID, attempts: 20, interval: 0.25)
         // Keep repairing mirror/main if an external tool rewrites the dummy
         // plug's mode later — that transaction silently drops our mirror set.
         startPolicyWatchdogIfNeeded()
@@ -212,6 +245,7 @@ public final class VirtualDisplay {
     /// Mirror every policy-selected target that is not mirrored yet. Idempotent
     /// and blink-free: already-mirrored displays are left untouched.
     private func retryMirrorTargets() {
+        guard !mirrorSuppressed else { return }
         guard displayID != 0, let cfg = config, cfg.headless else { return }
         let n = vsc_list_displays(nil, 0)
         guard n > 0 else { return }
@@ -250,7 +284,7 @@ public final class VirtualDisplay {
             // Only retry mirroring; do not re-apply the whole policy (that
             // would un-mirror then re-mirror, causing visible blinks).
             self.retryMirrorTargets()
-            if attempt >= 4 {
+            if attempt >= 2 {
                 self.policyRetry?.cancel()
                 self.policyRetry = nil
             }
@@ -286,48 +320,98 @@ public final class VirtualDisplay {
     private func startPolicyWatchdogIfNeeded() {
         guard config?.headless == true, displayID != 0 else { return }
         policyWatchdog?.cancel()
+        policyWatchdog = nil
+        policyGaveUp = false
+        policyRepairFailures = 0
+        policyRepairDelay = 4
+        schedulePolicyWatchdog(after: 4)
+    }
+
+    /// One-shot watchdog with exponential backoff (4/8/16/32/60s). A repair
+    /// that cannot change state must not repeat at a fixed fast interval: every
+    /// attempt is a WindowServer transaction and blinks the physical screen.
+    private func schedulePolicyWatchdog(after delay: TimeInterval) {
+        guard config?.headless == true, displayID != 0, !policyGaveUp else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 4, repeating: 4)
+        timer.schedule(deadline: .now() + delay)
         timer.setEventHandler { [weak self] in
-            guard let self, let cfg = self.config, cfg.headless, self.displayID != 0 else {
-                self?.policyWatchdog?.cancel()
-                self?.policyWatchdog = nil
-                return
+            guard let self else { return }
+            self.policyWatchdog?.cancel()
+            self.policyWatchdog = nil
+            guard self.config?.headless == true, self.displayID != 0 else { return }
+            if self.repairPolicyOnce() {
+                self.policyRepairFailures = 0
+                self.policyRepairDelay = 4
+                self.schedulePolicyWatchdog(after: 4)
+            } else {
+                self.policyRepairFailures += 1
+                if self.policyRepairFailures >= Self.policyRepairMaxFailures {
+                    self.policyGaveUp = true
+                    displayLog.error("policy.watchdog.giveup failures=\(self.policyRepairFailures, privacy: .public) action=stop_repair_to_avoid_flicker")
+                    self.onRepairFailure?(String(
+                        format: L10n.s("Mirror/main auto-repair failed repeatedly; stopped retrying to avoid flicker. Current main display %@."),
+                        "\(CGMainDisplayID())"))
+                } else {
+                    self.policyRepairDelay = min(self.policyRepairDelay * 2, 60)
+                    displayLog.error("policy.watchdog.backoff failures=\(self.policyRepairFailures, privacy: .public) next=\(self.policyRepairDelay, privacy: .public)s")
+                    self.schedulePolicyWatchdog(after: self.policyRepairDelay)
+                }
             }
-            // Recompute from the policy rather than from `policyMirroredIDs`:
-            // if the FIRST mirror attempt failed that array is empty, and a
-            // bookkeeping-only check would never repair anything.
-            let n = vsc_list_displays(nil, 0)
+        }
+        timer.resume()
+        policyWatchdog = timer
+    }
+
+    /// Try to repair mirror/main once. Returns false when a needed change was
+    /// attempted but the system state did not actually change.
+    private func repairPolicyOnce() -> Bool {
+        var attempted = false
+        var failed = false
+        let n = vsc_list_displays(nil, 0)
+        if n > 0 {
+            var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+            let written = vsc_list_displays(&raw, Int32(n))
             var drifted = false
-            if n > 0 {
-                var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
-                let written = vsc_list_displays(&raw, Int32(n))
+            if !mirrorSuppressed {
                 for info in raw.prefix(Int(written)) where !info.isVirtual && info.id != 0 {
                     let fp = DisplayFingerprint(vendor: info.vendor,
                                                 model: info.model,
                                                 serial: info.serial)
-                    guard self.displayPolicy.role(for: fp) == .mirror else { continue }
+                    guard displayPolicy.role(for: fp) == .mirror else { continue }
                     if CGDisplayIsInMirrorSet(info.id) == 0
-                        || CGDisplayMirrorsDisplay(info.id) != self.displayID {
+                        || CGDisplayMirrorsDisplay(info.id) != displayID {
                         drifted = true
                         break
                     }
                 }
             }
             if drifted {
-                // Drop stale IDs so retryMirrorTargets re-applies all mirrors.
-                self.policyMirroredIDs.removeAll()
-                self.retryMirrorTargets()
-                vdiag("policy.watchdog repair mirror main=\(CGMainDisplayID())")
-            }
-            let expected = self.expectedMainDisplayID()
-            if expected != 0 && CGMainDisplayID() != expected {
-                _ = vsc_set_main_display(expected)
-                vdiag("policy.watchdog repair main=\(CGMainDisplayID()) expected=\(expected)")
+                attempted = true
+                policyMirroredIDs.removeAll()
+                retryMirrorTargets()
+                // Verify the repair actually landed.
+                for info in raw.prefix(Int(written)) where !info.isVirtual && info.id != 0 {
+                    let fp = DisplayFingerprint(vendor: info.vendor,
+                                                model: info.model,
+                                                serial: info.serial)
+                    guard displayPolicy.role(for: fp) == .mirror else { continue }
+                    if CGDisplayIsInMirrorSet(info.id) == 0
+                        || CGDisplayMirrorsDisplay(info.id) != displayID {
+                        failed = true
+                        break
+                    }
+                }
+                vdiag("policy.watchdog repair mirror failed=\(failed)")
             }
         }
-        timer.resume()
-        policyWatchdog = timer
+        let expected = expectedMainDisplayID()
+        if expected != 0 && CGMainDisplayID() != expected {
+            attempted = true
+            _ = promoteWithRetry(expected, attempts: 8, interval: 0.25)
+            if CGMainDisplayID() != expected { failed = true }
+            vdiag("policy.watchdog repair main=\(CGMainDisplayID()) expected=\(expected) failed=\(failed)")
+        }
+        return !(attempted && failed)
     }
 
     /// Undo the policy changes above: un-mirror, re-enable, hand the virtual
@@ -346,10 +430,11 @@ public final class VirtualDisplay {
     }
 
     @discardableResult
-    public func create(_ cfg: VirtualDisplayConfig) -> Bool {
+    public func create(_ cfg: VirtualDisplayConfig, allowStartupFallback: Bool = true) -> Bool {
         let started = CFAbsoluteTimeGetCurrent()
         let previousID = displayID
         let previousWasHeadless = headlessActive
+        let previousConfig = config
         let oldRef = ref
         hidpiRetry?.cancel()
         hidpiRetry = nil
@@ -367,10 +452,15 @@ public final class VirtualDisplay {
             return adopted
         }
 
-        // Keep the target's physical ceiling even for the 1x fallback, so every
-        // retry re-applies settings on ONE object instead of recreating it
-        // (each recreation reconfigures WindowServer and blinks a real monitor).
-        let capacity: (UInt32, UInt32) = (cfg.physicalWidth, cfg.physicalHeight)
+        // Keep a generous descriptor ceiling and pre-register the common 2x
+        // sizes, so a later switch is a pure mode selection (no rebuild, no
+        // re-apply, stable UUID, no mirror transaction).
+        let capacity: (UInt32, UInt32) = (max(cfg.physicalWidth, 2560),
+                                          max(cfg.physicalHeight, 2400))
+        modeFamily = Self.commonModes
+        if !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }) {
+            modeFamily.append((cfg.physicalWidth, cfg.physicalHeight))
+        }
         var session = CreateSession()
         var pending: VSCDisplayRef?
         var pendingID: CGDirectDisplayID = 0
@@ -410,7 +500,7 @@ public final class VirtualDisplay {
                 if v.valid {
                     displayLog.info("create.valid attempt=\(session.attempts, privacy: .public) new=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
                     return commit(pending!, pendingID, cfg: cfg, oldRef: oldRef, previousID: previousID,
-                                  previousWasHeadless: previousWasHeadless, fallback: false,
+                                  previousWasHeadless: previousWasHeadless,
                                   started: started, session: session)
                 }
                 lastReason = v.summary
@@ -422,32 +512,35 @@ public final class VirtualDisplay {
             Thread.sleep(forTimeInterval: max(0.2, delay))
         }
 
-        // 2. HiDPI never registered: fall back to a capturable 1x screen. The
-        //    same object is re-used (its ceiling is still the target physical
-        //    size), so this path adds no display reconfiguration. The object is
-        //    destroyed at most once, and only if every fallback also fails.
-        for fb in [DisplayRecovery.fallback(of: cfg)] + DisplayRecovery.safeFallbacks(after: cfg) {
-            guard ensureObject(fb, label: "fallback=1x size=\(fb.logicalWidth)x\(fb.logicalHeight)") else { continue }
-            let v = validate(pendingID, fb, physical: (fb.logicalWidth, fb.logicalHeight))
-            guard v.valid else {
-                displayLog.error("create.fallback.invalid size=\(fb.logicalWidth)x\(fb.logicalHeight) reason=\(v.summary, privacy: .public)")
-                continue
-            }
-            displayLog.error("create.fallback.start size=\(fb.logicalWidth)x\(fb.logicalHeight) after=\(lastReason, privacy: .public)")
-            vdiag("create.fallback id=\(pendingID) size=\(fb.logicalWidth)x\(fb.logicalHeight) reason=\(lastReason)")
-            let ok = commit(pending!, pendingID, cfg: fb, oldRef: oldRef, previousID: previousID,
-                            previousWasHeadless: previousWasHeadless, fallback: true,
-                            started: started, session: session)
-            guard ok else { return false }
-            startUpgradeTimer(to: cfg, capacity: capacity)
-            return true
-        }
-
+        // Release the failed object exactly once before any fallback; keeping it
+        // alive would occupy the single virtual-display slot.
         if session.destroyOnce(), let r = pending {
             displayLog.info("create.destroy id=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
             vsc_destroy(r)
+            pending = nil
         }
-        displayLog.error("create.fail reason=\(lastReason, privacy: .public) keptOld=\(oldRef != nil, privacy: .public) \(session.summary, privacy: .public)")
+        // Never self-destruct: with an old display alive, keep it untouched and
+        // fail. At startup (no old display) guarantee a capturable screen with
+        // an explicitly reported 1x fallback of the SAME logical size; no
+        // smaller sizes, no silent downgrade.
+        if oldRef == nil && allowStartupFallback {
+            let fb = DisplayRecovery.startupFallback(of: cfg)
+            if let (r, id, applied) = makeDisplay(fb, capacity: capacity) {
+                let v = validate(id, fb, physical: (fb.logicalWidth, fb.logicalHeight))
+                if v.valid {
+                    displayLog.error("create.startup_fallback requested=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x effective=\(fb.logicalWidth)x\(fb.logicalHeight)@1x applied=\(applied, privacy: .public) reason=\(lastReason, privacy: .public)")
+                    return commit(r, id, cfg: fb, oldRef: nil, previousID: 0,
+                                  previousWasHeadless: false, started: started, session: session)
+                }
+                displayLog.error("create.startup_fallback.invalid size=\(fb.logicalWidth)x\(fb.logicalHeight) reason=\(v.summary, privacy: .public)")
+                vsc_destroy(r)
+            }
+        }
+        displayLog.error("create.fail reason=\(lastReason, privacy: .public) keptOld=\(oldRef != nil, privacy: .public) \(session.summary, privacy: .public) action=\(oldRef != nil ? "keep_current" : "no_virtual_display")")
+        if let previousConfig, oldRef != nil {
+            displayLog.info("create.fail.watchdog id=\(previousID, privacy: .public) target=\(previousConfig.logicalWidth)x\(previousConfig.logicalHeight) hidpi=\(previousConfig.hidpi, privacy: .public)")
+            startHiDPIRetryIfNeeded(previousConfig)
+        }
         return false
     }
 
@@ -484,15 +577,30 @@ public final class VirtualDisplay {
         withConfig(cfg, capacity: capacity) { c in
             var id: UInt32 = 0
             var applied = false
-            guard let r = vsc_create(&c, &id, &applied), id != kCGNullDirectDisplay else { return nil }
-            return (r, id, applied)
+            let family = modeFamily
+            let widths = family.map { $0.0 }
+            let heights = family.map { $0.1 }
+            return widths.withUnsafeBufferPointer { wp in
+                heights.withUnsafeBufferPointer { hp in
+                    guard let r = vsc_create(&c, wp.baseAddress, hp.baseAddress, UInt32(family.count),
+                                             &id, &applied), id != kCGNullDirectDisplay else { return nil }
+                    return (r, id, applied)
+                }
+            }
         }
     }
 
     private func reapply(_ ref: VSCDisplayRef, _ cfg: VirtualDisplayConfig,
                          capacity: (UInt32, UInt32)) -> Bool {
         withConfig(cfg, capacity: capacity) { c in
-            vsc_reapply_settings(ref, &c)
+            let family = modeFamily
+            let widths = family.map { $0.0 }
+            let heights = family.map { $0.1 }
+            return widths.withUnsafeBufferPointer { wp in
+                heights.withUnsafeBufferPointer { hp in
+                    vsc_reapply_settings(ref, &c, wp.baseAddress, hp.baseAddress, UInt32(family.count))
+                }
+            }
         }
     }
 
@@ -519,6 +627,29 @@ public final class VirtualDisplay {
         let ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight, lw, lh)
         displayLog.info("hidpi.reassert context=\(context, privacy: .public) id=\(id, privacy: .public) hasRef=\(ref != nil, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
         return ok
+    }
+
+    /// Verify that `id` is really scanning the requested 2x mode and keep
+    /// re-asserting it if a transaction (mirror, orphan retire, main change)
+    /// dropped it. Never accepts a 1x result for a HiDPI request.
+    private func ensureTargetMode(_ ref: VSCDisplayRef?, _ id: CGDirectDisplayID,
+                                  _ cfg: VirtualDisplayConfig, context: String) -> Bool {
+        guard cfg.hidpi, id != 0 else { return true }
+        for attempt in 1...12 {
+            let v = validate(id, cfg)
+            if v.online && v.currentIsTarget {
+                displayLog.info("mode.verify.ok context=\(context, privacy: .public) id=\(id, privacy: .public) attempt=\(attempt, privacy: .public)")
+                return true
+            }
+            if attempt % 3 == 1, let ref {
+                _ = reapply(ref, cfg, capacity: refCapacity ?? (cfg.physicalWidth, cfg.physicalHeight))
+            }
+            _ = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
+                                     cfg.logicalWidth, cfg.logicalHeight)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        displayLog.error("mode.verify.fail context=\(context, privacy: .public) id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+        return false
     }
 
     private func validate(_ id: CGDirectDisplayID, _ cfg: VirtualDisplayConfig,
@@ -549,97 +680,93 @@ public final class VirtualDisplay {
         guard id != 0 else { return nil }
         let exact = validate(id, cfg)
         vdiag("adoptOrphan id=\(id) valid=\(exact.valid) modes=\(exact.modeCount) summary=\(exact.summary)")
-        if exact.valid {
-            displayLog.info("create.adopt id=\(id, privacy: .public) modes=\(exact.modeCount, privacy: .public) target=2x")
-            adopt(id, cfg: cfg)
-            return true
+        // Never adopt: a CGVirtualDisplay belongs to the process that created
+        // it, so an "adopted" screen would become an orphan again the moment we
+        // exit and we could not destroy it. Retire the leftover and build one
+        // we own — never leave a second virtual display online.
+        let others = onlineNonVirtualDisplays(excluding: id)
+        guard !others.isEmpty else {
+            displayLog.error("create.orphan.blocked id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=fail_no_other_display (refusing to risk zero displays)")
+            return false
         }
-        // Never adopt a leftover display at 1x when the requested HiDPI mode is
-        // missing. An adopted display has no local CGVirtualDisplay ref, so we
-        // cannot re-apply settings to register the 2x mode family — we would be
-        // stuck at 1x forever (and the watchdog can only re-select a mode that
-        // is not there). Return nil so create() builds a fresh display we own,
-        // with the right mode family. Leave the leftover online; the headless
-        // promote step will take main and disable it.
-        if cfg.hidpi {
-            displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild (no 2x mode family on leftover)")
-            // Mark the leftover retired so create() builds a fresh descriptor
-            // (a reused object cannot re-register the HiDPI mode family), but
-            // DO NOT disable it here: at this point it may be the only online
-            // screen, and disabling the last display kills WindowServer's
-            // hiservices XPC service (zero-display state). The headless
-            // promote step in commit() disables it only AFTER the replacement
-            // is online, which is safe. vsc_remember_disabled skips retired
-            // IDs, so teardown never resurrects it.
-            vsc_mark_retired(id)
-            displayLog.info("create.retire_leftover id=\(id, privacy: .public) marked=1 deferredDisable=1")
-            vdiag("adoptOrphan retire id=\(id) marked -> fresh create (disable deferred to commit)")
-            return nil
+        vsc_mark_retired(id)
+        guard vsc_set_display_enabled(id, false) else {
+            displayLog.error("create.orphan.disable.fail id=\(id, privacy: .public) summary=\(exact.summary, privacy: .public) others=\(others, privacy: .public)")
+            return false
         }
-        let fallbackCfg = DisplayRecovery.fallback(of: cfg)
-        let oneX = validate(id, fallbackCfg)
-        if oneX.valid {
-            displayLog.error("create.adopt id=\(id, privacy: .public) modes=\(oneX.modeCount, privacy: .public) fallback=1x upgrade=blocked reason=\(exact.summary, privacy: .public)")
-            adopt(id, cfg: fallbackCfg)
-            onEffectiveConfigChanged?(fallbackCfg)
-            return true
-        }
-        displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild")
+        displayLog.info("create.leftover.retired id=\(id, privacy: .public) others=\(others, privacy: .public) summary=\(exact.summary, privacy: .public)")
         return nil
     }
 
-    private func adopt(_ id: CGDirectDisplayID, cfg: VirtualDisplayConfig) {
-        ref = nil
-        displayID = id
-        config = cfg
-        // We now own `id`; every OTHER virtual screen is an orphan from an
-        // earlier process and must not stay online alongside it.
-        retireOrphanVirtualDisplays(keeping: id)
-        if cfg.headless {
-            applyDisplayPolicy(cfg)
-            displayLog.info("create.adopt.headless id=\(id, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public)")
-            // The promote + policy transaction above can drop the HiDPI mode
-            // family. An adopted display has no local ref to re-apply settings,
-            // so re-select and let the retry timer keep trying in case modes
-            // register slightly later.
-            _ = reassertHiDPI(nil, id, cfg, context: "adopt.headless")
+    /// Online displays that are not virtual (used to prove the machine keeps a
+    /// capturable screen while a stale virtual display is retired).
+    private func onlineNonVirtualDisplays(excluding id: CGDirectDisplayID) -> [CGDirectDisplayID] {
+        let n = vsc_list_displays(nil, 0)
+        guard n > 0 else { return [] }
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+        let written = vsc_list_displays(&raw, Int32(n))
+        return raw.prefix(Int(written)).compactMap { info in
+            guard info.id != id, !info.isVirtual else { return nil }
+            return info.id
         }
-        headlessActive = cfg.headless
-        // A reused display may be scanning out the 1x mode. Keep retrying the
-        // 2x switch until it succeeds (or we run out of attempts).
-        startHiDPIRetryIfNeeded(cfg)
     }
 
     private func commit(_ newRef: VSCDisplayRef, _ newID: CGDirectDisplayID,
                         cfg: VirtualDisplayConfig, oldRef: VSCDisplayRef?,
                         previousID: CGDirectDisplayID, previousWasHeadless: Bool,
-                        fallback: Bool, started: CFAbsoluteTime,
+                        started: CFAbsoluteTime,
                         session: CreateSession) -> Bool {
         // Publish the new display as current BEFORE any policy work: the retry
         // timer, watchdog and mirror helpers all guard on `config?.headless`
         // and `displayID`, so leaving them stale makes every repair a no-op.
         ref = newRef
+        refCapacity = (max(cfg.physicalWidth, 2560), max(cfg.physicalHeight, 2400))
         displayID = newID
         config = cfg
+        if !cfg.hidpi { mirrorSuppressed = false }
 
-        // Bring up the new display before the old handle is released. Do NOT
-        // force-promote to main here: the policy decides whether a real display
-        // or the virtual one owns the menu bar, and promoting then immediately
-        // handing main back is exactly the blink the user wants to avoid.
+        // A display ID can be reused right after the previous process's leftover
+        // was retired; the new object then inherits the disabled state and
+        // every main-promotion transaction fails. Re-enable before policy work.
+        if CGDisplayIsActive(newID) == 0 {
+            let enabled = vsc_set_display_enabled(newID, true)
+            displayLog.info("create.enable id=\(newID, privacy: .public) ok=\(enabled, privacy: .public)")
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+
         if cfg.headless {
-            // displayID must be current before applyDisplayPolicy so the plan
-            // can exclude our own screen from mirror/disable targets.
-            displayID = newID
-            // Establish HiDPI BEFORE the policy transaction. Both reassert and
-            // the policy commit a global CGConfigureDisplay transaction; doing
-            // the mode switch last tears down the mirror set that applyDisplay-
-            // Policy just created and can push the display back to 1x.
-            if !fallback {
-                _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
-            }
+            // Establish HiDPI BEFORE the policy transaction, then verify AFTER
+            // it: the mirror commit can tear the 2x mode down again.
+            _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
             applyDisplayPolicy(cfg)
             displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public) mirrored=\(self.policyMirroredIDs.count, privacy: .public) intent=\(cfg.headless, privacy: .public)")
-            vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) fallback=\(fallback) main=\(CGMainDisplayID())")
+            vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) main=\(CGMainDisplayID())")
+
+            // 2x always wins over mirroring. If the mirror transaction dropped
+            // the requested mode, roll the mirror back rather than silently
+            // committing a 1x screen.
+            if cfg.hidpi,
+               !ensureTargetMode(newRef, newID, cfg, context: "commit.post_policy"),
+               !policyMirroredIDs.isEmpty {
+                let mirrored = policyMirroredIDs
+                for id in mirrored { _ = vsc_set_display_mirror(id, 0) }
+                policyMirroredIDs.removeAll()
+                mirrorSuppressed = true
+                displayLog.error("policy.mirror.conflict unmirrored=\(mirrored, privacy: .public) reason=2x_lost")
+                if !ensureTargetMode(newRef, newID, cfg, context: "commit.mirror_rolled_back") {
+                    displayLog.error("create.mode.fail new=\(newID, privacy: .public) action=abort_mirror_then_2x")
+                    vsc_destroy(newRef)
+                    ref = nil
+                    refCapacity = nil
+                    displayID = 0
+                    config = nil
+                    return false
+                }
+                // The mirror transaction may have moved the menu bar to the
+                // dummy. Re-promote the virtual display: RustDesk captures the
+                // main display, so this is what keeps the remote screen right.
+                _ = promoteWithRetry(newID, attempts: 20, interval: 0.25)
+            }
         } else if previousWasHeadless {
             // Leaving headless: un-mirror and re-enable exactly what we touched
             // (no blanket restore), then give the new display the menu bar.
@@ -647,14 +774,9 @@ public final class VirtualDisplay {
             vsc_restore_displays()
             _ = vsc_set_main_display(newID)
             displayLog.info("create.restore new=\(newID, privacy: .public)")
-            if !fallback {
-                _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.exit")
-            }
+            _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.exit")
         }
 
-        // Report the config that is REALLY scanning out (fallback 1x may differ
-        // from the requested 2x), so the tray persists what worked.
-        if fallback { onEffectiveConfigChanged?(cfg) }
         // Headless expresses configuration intent, not "we disabled something":
         // with zero physical displays disabled==0 but headless is still on.
         headlessActive = cfg.headless
@@ -673,60 +795,14 @@ public final class VirtualDisplay {
             retryMirrorTargets()
             _ = vsc_set_main_display(newID)
         }
-        if fallback {
-            displayLog.error("create.fallback new=\(newID, privacy: .public) fallback=1x logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) uuid=\(self.displayUUID(newID), privacy: .public)")
-        } else {
-            startHiDPIRetryIfNeeded(cfg)
-        }
+        startHiDPIRetryIfNeeded(cfg)
+
         let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
         // WindowServer reconfiguration proxy: our own destroys for this create.
         let destroys = session.destroys + (oldRef != nil ? 1 : 0)
-        displayLog.info("create.done new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) fallback=\(fallback, privacy: .public) ms=\(ms, privacy: .public) \(session.summary, privacy: .public) destroysTotal=\(destroys, privacy: .public)")
+        displayLog.info("create.done new=\(newID, privacy: .public) uuid=\(self.displayUUID(newID), privacy: .public) hidpi=\(cfg.hidpi, privacy: .public) ms=\(ms, privacy: .public) \(session.summary, privacy: .public) destroysTotal=\(destroys, privacy: .public)")
         return true
     }
-
-    /// Keeps trying to upgrade a 1x fallback to the requested HiDPI config by
-    /// re-applying settings on the SAME object (no new display, no destroy).
-    private func startUpgradeTimer(to cfg: VirtualDisplayConfig, capacity: (UInt32, UInt32)) {
-        upgradeTimer?.cancel()
-        var attempts = 0
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 20, repeating: 30)
-        timer.setEventHandler { [weak self] in
-            guard let self, let r = self.ref, self.config?.hidpi == false else {
-                self?.upgradeTimer?.cancel()
-                self?.upgradeTimer = nil
-                return
-            }
-            attempts += 1
-            if attempts > 6 {
-                self.upgradeTimer?.cancel()
-                self.upgradeTimer = nil
-                return
-            }
-            let applied = self.reapply(r, cfg, capacity: capacity)
-            let id = vsc_display_id(r)
-            let v = self.validate(id, cfg)
-            vdiag("upgrade.tick attempt=\(attempts) id=\(id) applied=\(applied) valid=\(v.valid) \(v.summary)")
-            if v.valid {
-                _ = vsc_set_main_display(id)
-                let disabled = vsc_disable_other_displays(id)
-                self.displayID = id
-                self.config = cfg
-                self.headlessActive = cfg.headless
-                displayLog.info("upgrade.ok new=\(id, privacy: .public) attempt=\(attempts, privacy: .public) applied=\(applied, privacy: .public) disabled=\(disabled, privacy: .public) uuid=\(self.displayUUID(id), privacy: .public)")
-                if cfg.headless { self.applyDisplayPolicy(cfg) }
-                self.onEffectiveConfigChanged?(cfg)
-                self.upgradeTimer?.cancel()
-                self.upgradeTimer = nil
-            } else {
-                displayLog.error("upgrade.retry attempt=\(attempts, privacy: .public) applied=\(applied, privacy: .public) reason=\(v.summary, privacy: .public)")
-            }
-        }
-        timer.resume()
-        upgradeTimer = timer
-    }
-
 
     public func destroy() {
         displayLog.info("destroy.request id=\(self.displayID, privacy: .public) uuid=\(self.displayUUID(self.displayID), privacy: .public) headless=\(self.headlessActive, privacy: .public)")
@@ -746,8 +822,6 @@ public final class VirtualDisplay {
     private func destroyVirtual() {
         hidpiRetry?.cancel()
         hidpiRetry = nil
-        upgradeTimer?.cancel()
-        upgradeTimer = nil
         policyRetry?.cancel()
         policyRetry = nil
         policyWatchdog?.cancel()
@@ -757,6 +831,7 @@ public final class VirtualDisplay {
             vsc_destroy(r)
         }
         ref = nil
+        refCapacity = nil
         displayID = 0
         config = nil
     }
@@ -823,7 +898,7 @@ public final class VirtualDisplay {
                 let switched = vsc_apply_hidpi_mode(id, pw, ph, lw, lh)
                 displayLog.info("hidpi.watchdog.restore id=\(id, privacy: .public) switched=\(switched, privacy: .public)")
                 if !switched, let ref = self.ref {
-                    _ = self.reapply(ref, cfg, capacity: (pw, ph))
+                    _ = self.reapply(ref, cfg, capacity: self.refCapacity ?? (pw, ph))
                 }
                 // A mode-switch transaction can drop the mirror set and hand
                 // the menu bar back to the dummy plug. Re-assert both without
@@ -850,7 +925,7 @@ public final class VirtualDisplay {
                 return
             }
             if attempts % 2 == 0, let ref = self.ref {
-                _ = self.reapply(ref, cfg, capacity: (pw, ph))
+                _ = self.reapply(ref, cfg, capacity: self.refCapacity ?? (pw, ph))
             }
         }
         timer.resume()
@@ -866,9 +941,96 @@ public final class VirtualDisplay {
         }
     }
 
-    /// Live change primitive: destroy + recreate at a new config.
+    /// Live change primitive.
+    /// 1. If the target 2x size is already in the descriptor's mode family, only
+    ///    select it — no re-apply, no destroy, stable UUID, mirror untouched.
+    /// 2. Otherwise fall back to a safe rebuild guarded by another online
+    ///    (non-virtual) display, so remote capture is never lost; if the rebuild
+    ///    fails, the old configuration is rebuilt.
     @discardableResult
-    public func reconfigure(_ cfg: VirtualDisplayConfig) -> Bool { create(cfg) }
+    public func reconfigure(_ cfg: VirtualDisplayConfig) -> Bool {
+        if ref != nil {
+            if let cap = refCapacity,
+               DisplayRecovery.canApplyInPlace(physicalWidth: cfg.physicalWidth,
+                                               physicalHeight: cfg.physicalHeight,
+                                               capacity: (width: cap.0, height: cap.1)),
+               modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }),
+               selectExisting(cfg) {
+                return true
+            }
+            return safeRebuild(cfg)
+        }
+        return create(cfg)
+    }
+
+    /// Pure mode selection inside the already-registered family. Never calls
+    /// applySettings, never destroys, never touches the mirror.
+    private func selectExisting(_ cfg: VirtualDisplayConfig) -> Bool {
+        let started = CFAbsoluteTimeGetCurrent()
+        let id = displayID
+        let previousWasHeadless = headlessActive
+        let ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
+                                      cfg.logicalWidth, cfg.logicalHeight)
+        let v = validate(id, cfg)
+        displayLog.info("mode.select id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) ok=\(ok, privacy: .public) valid=\(v.valid, privacy: .public) \(v.summary, privacy: .public)")
+        guard ok, v.valid else { return false }
+
+        config = cfg
+        headlessActive = cfg.headless
+        if cfg.headless && !previousWasHeadless {
+            applyDisplayPolicy(cfg)
+        } else if !cfg.headless && previousWasHeadless {
+            restoreDisplayPolicy()
+            vsc_restore_displays()
+            _ = vsc_set_main_display(id)
+        }
+        startHiDPIRetryIfNeeded(cfg)
+        onEffectiveConfigChanged?(cfg)
+        let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
+        displayLog.info("mode.select.done id=\(id, privacy: .public) logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) hidpi=\(cfg.hidpi, privacy: .public) ms=\(ms, privacy: .public)")
+        return true
+    }
+
+    /// Rebuild the descriptor for a size that is not in the current family or
+    /// exceeds its envelope. Requires another online non-virtual display (the
+    /// dummy plug) so remote always has a capture target. On failure the old
+    /// configuration is rebuilt; this returns false so the caller reports it.
+    private func safeRebuild(_ cfg: VirtualDisplayConfig) -> Bool {
+        guard let oldCfg = config, ref != nil else { return create(cfg) }
+        let others = onlineNonVirtualDisplays(excluding: displayID)
+        guard !others.isEmpty else {
+            displayLog.error("reconfigure.rebuild.refused target=\(cfg.logicalWidth)x\(cfg.logicalHeight) reason=no_other_display_keep_current")
+            return false
+        }
+        let started = CFAbsoluteTimeGetCurrent()
+        displayLog.info("reconfigure.rebuild.begin target=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight, privacy: .public) others=\(others, privacy: .public)")
+        destroyVirtual()
+        if create(cfg, allowStartupFallback: false) {
+            // A descriptor that is online but not main / not mirrored is a
+            // degraded state (the remote would capture the dummy instead).
+            // Treat it as failure and restore the old configuration.
+            let mainOK = CGMainDisplayID() == displayID
+            let mirrorOK = !cfg.headless || others.isEmpty || !policyMirroredIDs.isEmpty
+            if !mainOK || !mirrorOK {
+                displayLog.error("reconfigure.rebuild.degraded target=\(cfg.logicalWidth)x\(cfg.logicalHeight) mainOK=\(mainOK, privacy: .public) mirrorOK=\(mirrorOK, privacy: .public) action=restore")
+                destroyVirtual()
+                if create(oldCfg, allowStartupFallback: false) {
+                    displayLog.error("reconfigure.rebuild.restored logical=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) reason=degraded")
+                }
+                return false
+            }
+            let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
+            displayLog.info("reconfigure.rebuild.done target=\(cfg.logicalWidth)x\(cfg.logicalHeight) ms=\(ms, privacy: .public)")
+            return true
+        }
+        displayLog.error("reconfigure.rebuild.fail target=\(cfg.logicalWidth)x\(cfg.logicalHeight) restoring=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight)")
+        if create(oldCfg, allowStartupFallback: false) {
+            displayLog.error("reconfigure.rebuild.restored logical=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) hidpi=\(oldCfg.hidpi, privacy: .public)")
+            return false
+        }
+        displayLog.error("reconfigure.rebuild.no_display old=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) others=\(others, privacy: .public)")
+        return false
+    }
 
     deinit {
         restoreDisplaysIfNeeded()

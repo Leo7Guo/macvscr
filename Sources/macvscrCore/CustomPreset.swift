@@ -31,7 +31,9 @@ public struct CustomPreset: Codable, Identifiable, Hashable {
 
     // MARK: Derived (display only)
 
-    public var aspect: Geometry.Aspect { Geometry.aspectFrom(factor: aspectFactor) }
+    /// Exact W/H, no snapping to a nearby "standard" ratio: a 1.0112 viewport
+    /// must stay 852×843, not collapse to 852×852.
+    public var aspect: Geometry.Aspect { Geometry.aspectFromExact(factor: aspectFactor) }
     public var logicalHeight: UInt32 { Geometry.height(forWidth: logicalWidth, aspect: aspect) }
 
     public var scale: Double { hidpi ? Double(effectiveDpiPercent) / 100 : 1 }
@@ -66,9 +68,13 @@ public struct CustomPreset: Codable, Identifiable, Hashable {
         "\(logicalWidth)×\(logicalHeight)\(hidpi ? " " + Geometry.densitySuffix(scale: scale) : "")"
     }
 
-    /// Tray row label: trimmed name + resolution. Nameless → plain resolution.
+    /// Tray row label: "<name> • <W>x<H> @2X". The ratio-style name (1/3UW…)
+    /// lives in `name`; geometry stays explicit so two presets never collide.
     public var menuLabel: String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? resolutionLabel : "\(trimmed) · \(resolutionLabel)"
+        let res = resolutionLabel
+            .replacingOccurrences(of: "×", with: "x")
+            .replacingOccurrences(of: "@2x", with: "@2X")
+        return trimmed.isEmpty ? res : "\(trimmed) • \(res)"
     }
 }

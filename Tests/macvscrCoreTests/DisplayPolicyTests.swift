@@ -17,6 +17,12 @@ final class DisplayPolicyTests: XCTestCase {
         XCTAssertEqual(DisplayClassifier.autoRole(for: real), .real)
     }
 
+    func testUnknownFingerprintDefaultsToWhitelist() {
+        let unknown = DisplayFingerprint(vendor: 0x0000, model: 0x0000, serial: 0x0000)
+        XCTAssertEqual(DisplayClassifier.autoRole(for: unknown), .real,
+                       "unrecognised displays must be treated as real screens")
+    }
+
     func testOverrideBeatsAutoClassification() {
         var p = DisplayPolicy()
         XCTAssertEqual(p.role(for: dummy), .mirror)

@@ -44,7 +44,7 @@ public struct DisplayValidation: Equatable, Sendable {
     }
 }
 
-/// Pure retry/fallback policy for resilient virtual-display creation.
+/// Pure retry policy for resilient virtual-display creation.
 public enum DisplayRecovery {
     /// Backoff schedule between create attempts.
     public static let backoff: [TimeInterval] = [1, 2, 5, 10]
@@ -56,9 +56,20 @@ public enum DisplayRecovery {
         return backoff[min(attempt - 1, backoff.count - 1)]
     }
 
-    /// Same logical size, 1x backing store: guarantees a capturable target even
-    /// when the HiDPI mode never registers.
-    public static func fallback(of cfg: VirtualDisplayConfig) -> VirtualDisplayConfig {
+    /// True when a new geometry fits the existing `CGVirtualDisplay`'s
+    /// descriptor ceiling, so it can be applied in place instead of destroying
+    /// the only virtual display and rebuilding it (which briefly removes the
+    /// remote-capture target and reconfigures every mirrored screen).
+    public static func canApplyInPlace(physicalWidth: UInt32, physicalHeight: UInt32,
+                                       capacity: (width: UInt32, height: UInt32)) -> Bool {
+        physicalWidth <= capacity.width && physicalHeight <= capacity.height
+    }
+
+    /// Startup-only emergency screen: same logical size, 1x backing. It is
+    /// never silent — the caller logs `create.startup_fallback` and raises an
+    /// alert — but it guarantees a remote-capture target when the requested
+    /// HiDPI mode cannot register at boot. Never used to degrade a live screen.
+    public static func startupFallback(of cfg: VirtualDisplayConfig) -> VirtualDisplayConfig {
         VirtualDisplayConfig(
             logicalWidth: cfg.logicalWidth,
             logicalHeight: cfg.logicalHeight,
@@ -68,24 +79,5 @@ public enum DisplayRecovery {
             name: cfg.name,
             headless: cfg.headless
         )
-    }
-
-    /// Conservative 1x sizes tried last, skipping the requested size.
-    public static let safeSizes: [(width: UInt32, height: UInt32)] = [(852, 1005), (1280, 720)]
-
-    public static func safeFallbacks(after cfg: VirtualDisplayConfig) -> [VirtualDisplayConfig] {
-        safeSizes
-            .filter { !($0.width == cfg.logicalWidth && $0.height == cfg.logicalHeight) }
-            .map {
-                VirtualDisplayConfig(
-                    logicalWidth: $0.width,
-                    logicalHeight: $0.height,
-                    hidpi: false,
-                    refreshRate: cfg.refreshRate,
-                    dpiPercent: nil,
-                    name: cfg.name,
-                    headless: cfg.headless
-                )
-            }
     }
 }
