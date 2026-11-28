@@ -143,6 +143,12 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// rebuild runs from menuDidClose, never while the menu is still on screen.
     private func closeMenuAfterChange() {
         menuNeedsRebuild = true
+        // Checkbox clicks live inside the Config submenu (and DPI picks inside
+        // the DPI submenu). Cancelling only the root menu leaves the open
+        // submenu drawn as a stale leftover, so cancel submenus first.
+        for item in statusItem.menu?.items ?? [] {
+            item.submenu?.cancelTracking()
+        }
         statusItem.menu?.cancelTracking()
     }
 
