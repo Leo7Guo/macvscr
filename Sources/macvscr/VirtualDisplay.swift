@@ -120,11 +120,6 @@ public final class VirtualDisplay {
                                     policy: displayPolicy, headless: true)
         displayLog.info("policy.plan virtual=\(self.displayID, privacy: .public) mirror=\(plan.mirrorIDs, privacy: .public) real=\(plan.realIDs, privacy: .public) disable=\(plan.disableIDs, privacy: .public) main=\(plan.mainID, privacy: .public)")
 
-        // Decide main display FIRST, before any disable can take a screen
-        // offline. A real display owns the menu bar; the virtual display stays
-        // main only when there is no real display (classic headless).
-        _ = vsc_set_main_display(plan.mainID)
-
         // Un-mirror anything that used to be a mirror but is now a real display,
         // so it does not stay frozen on a copy of the virtual screen.
         for id in policyMirroredIDs where !plan.mirrorIDs.contains(id) {
@@ -153,6 +148,12 @@ public final class VirtualDisplay {
             if vsc_set_display_enabled(id, false) { newDisabled.append(id) }
         }
         policyDisabledIDs = newDisabled
+
+        // Set main LAST: back-to-back global display transactions make the
+        // mirror call get rejected while WindowServer is still settling the
+        // main-display change. A real display owns the menu bar when present;
+        // otherwise the virtual display stays main (classic headless).
+        _ = vsc_set_main_display(plan.mainID)
     }
 
     /// Mirror every policy-selected target that is not mirrored yet. Idempotent
@@ -169,6 +170,9 @@ public final class VirtualDisplay {
             guard !policyMirroredIDs.contains(info.id) else { continue }
             if vsc_set_display_mirror(info.id, displayID) {
                 policyMirroredIDs.append(info.id)
+                // Mirroring can reassign main; put it back on our display so
+                // the menu bar does not end up on the HDMI dummy plug.
+                _ = vsc_set_main_display(displayID)
                 displayLog.info("policy.mirror.retry.ok id=\(info.id, privacy: .public) main=\(CGMainDisplayID(), privacy: .public)")
             }
         }
