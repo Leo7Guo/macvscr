@@ -1,5 +1,6 @@
 import macvscrCore
 import AppKit
+import VSCBridge
 
 /// Owns the status item, the live virtual display, and the editable
 /// width + aspect + hidpi state (all in LOGICAL pixels). The whole NSMenu is
@@ -65,9 +66,30 @@ final class TrayController: NSObject, NSMenuDelegate {
         headless = initial.headless
         refreshRate = initial.refreshRate
 
+        // Persist what actually scans out. A HiDPI request that falls back to
+        // 1x is reported by VirtualDisplay; writing ONLY that value (never the
+        // requested 2x) stops the next launch from chasing an unregistrable
+        // mode and blinking the display again.
+        display.onEffectiveConfigChanged = { [weak self] effective in
+            guard let self else { return }
+            // A preset preview must never overwrite the committed config.
+            guard self.preview.active == nil else { return }
+            self.applied = effective
+            self.hidpi = effective.hidpi
+            self.dpiPercent = effective.dpiPercent
+            self.logicalWidth = effective.logicalWidth
+            self.aspect = Geometry.aspectFrom(width: effective.logicalWidth,
+                                              height: effective.logicalHeight)
+            self.persist(effective)
+            self.rebuildMenu()
+            self.syncSettings()
+        }
         if display.create(initial) {
-            applied = initial
-            persist(initial)
+            let effective = display.config ?? initial
+            applied = effective
+            // Only override the on-disk value when creation actually fell back
+            // to something other than what we loaded/asked for.
+            if effective != initial { persist(effective) }
         }
         rebuildMenu()
 
@@ -245,7 +267,82 @@ final class TrayController: NSObject, NSMenuDelegate {
         m.addItem(.separator())
         let refresh = m.addItem(withTitle: "Refresh rate", action: nil, keyEquivalent: "")
         refresh.submenu = refreshRateSubmenu()
+
+        // Display roles: classify each physical screen as mirror / real /
+        // disabled. Auto classification detects HDMI dummy plugs by EDID.
+        m.addItem(.separator())
+        let displays = m.addItem(withTitle: "Displays", action: nil, keyEquivalent: "")
+        displays.submenu = displaysSubmenu()
         return m
+    }
+
+    /// One submenu per online physical display, with the three roles. The
+    /// current role is checked; "Auto" removes a manual override.
+    private func displaysSubmenu() -> NSMenu {
+        let m = NSMenu(); m.autoenablesItems = false
+        let n = vsc_list_displays(nil, 0)
+        var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: max(0, Int(n)))
+        let written = n > 0 ? vsc_list_displays(&raw, n) : 0
+        let policy = DisplayPolicyStore.load()
+        var shown = 0
+
+        for info in raw.prefix(Int(written)) where !info.isVirtual && info.id != 0 {
+            let fp = DisplayFingerprint(vendor: info.vendor, model: info.model, serial: info.serial)
+            let name = "Display \(fp.vendorHex):\(fp.modelHex)"
+            let item = m.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            let sub = NSMenu(); sub.autoenablesItems = false
+            item.submenu = sub
+
+            let auto = sub.addItem(withTitle: "Auto (\(DisplayClassifier.autoRole(for: fp).rawValue))",
+                                   action: #selector(setDisplayRole(_:)), keyEquivalent: "")
+            auto.target = self
+            auto.representedObject = ["id": fp.key, "role": "auto"]
+            if policy.overrides[fp.key] == nil { auto.state = .on }
+
+            for role in DisplayRole.allCases {
+                let r = sub.addItem(withTitle: role.rawValue.capitalized,
+                                    action: #selector(setDisplayRole(_:)), keyEquivalent: "")
+                r.target = self
+                r.representedObject = ["id": fp.key, "role": role.rawValue]
+                if policy.overrides[fp.key] == role { r.state = .on }
+            }
+            shown += 1
+        }
+
+        if shown == 0 {
+            let none = m.addItem(withTitle: "No physical displays", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+        } else {
+            m.addItem(.separator())
+            let reset = m.addItem(withTitle: "Reset all to Auto",
+                                  action: #selector(resetDisplayRoles), keyEquivalent: "")
+            reset.target = self
+        }
+        return m
+    }
+
+    @objc private func setDisplayRole(_ sender: NSMenuItem) {
+        guard let data = sender.representedObject as? [String: String],
+              let key = data["id"], let fp = DisplayFingerprint(key: key),
+              let raw = data["role"] else { return }
+        var policy = DisplayPolicyStore.load()
+        if raw == "auto" {
+            policy.clearOverride(for: fp)
+        } else if let role = DisplayRole(rawValue: raw) {
+            policy.setRole(role, for: fp)
+        }
+        DisplayPolicyStore.save(policy)
+        // Re-apply the live policy without recreating the display (no blink).
+        display.reapplyDisplayPolicy()
+        rebuildMenu()
+    }
+
+    @objc private func resetDisplayRoles() {
+        var policy = DisplayPolicyStore.load()
+        policy.clearAll()
+        DisplayPolicyStore.save(policy)
+        display.reapplyDisplayPolicy()
+        rebuildMenu()
     }
 
     private static let refreshRates: [Double] = [30, 60, 120]
@@ -678,8 +775,13 @@ final class TrayController: NSObject, NSMenuDelegate {
             let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
             displayLog.info("apply.done ok=\(ok, privacy: .public) ms=\(ms, privacy: .public) target=\(target, privacy: .public)")
             if ok {
-                applied = cfg
-                persist(cfg)
+                // Use what is truly scanning out (may be a 1x fallback) so a
+                // restart reuses it instead of re-requesting a mode that never
+                // registers. The effective-config callback already wrote this
+                // value; writing it again is harmless and idempotent.
+                let effective = display.config ?? cfg
+                applied = effective
+                persist(effective)
             }
         }
         if rebuildMenu { self.rebuildMenu() }

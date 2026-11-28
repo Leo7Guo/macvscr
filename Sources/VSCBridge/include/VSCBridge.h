@@ -130,6 +130,34 @@ bool vsc_validate_display(uint32_t displayID,
 /// or 0. Used to adopt a display left behind by a previous process.
 uint32_t vsc_online_virtual_display(void);
 
+// MARK: - Physical display policy (mirror / whitelist / blacklist)
+
+/// Snapshot of one online display, used to classify dummy plugs vs real panels.
+typedef struct {
+    uint32_t id;          // CGDirectDisplayID (valid only for this session)
+    uint32_t vendor;      // EDID vendor
+    uint32_t model;       // EDID model
+    uint32_t serial;      // EDID serial
+    bool     active;
+    bool     builtin;
+    bool     isVirtual;   // matches our virtual-display fingerprint
+    bool     isMain;
+} VSCDisplayInfo;
+
+/// Fill `out` with up to `maxCount` online displays. Returns the number written
+/// (which may exceed maxCount if you pass a smaller buffer first with NULL).
+int vsc_list_displays(VSCDisplayInfo *out, int maxCount);
+
+/// Mirror `mirrorID` onto `sourceID` (both scan out the same framebuffer), or
+/// un-mirror it when `sourceID` is 0 / kCGNullDirectDisplay. Returns true on
+/// success. Uses the public CoreGraphics API; no private SPI involved.
+bool vsc_set_display_mirror(uint32_t mirrorID, uint32_t sourceID);
+
+/// Enable (true) or disable (false) one display without touching others.
+/// Unlike vsc_disable_display this does NOT touch the retired list or the
+/// reversible restore list — the policy layer owns the full lifecycle.
+bool vsc_set_display_enabled(uint32_t displayID, bool enabled);
+
 #ifdef __cplusplus
 }
 #endif
