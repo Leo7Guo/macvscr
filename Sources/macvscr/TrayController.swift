@@ -632,12 +632,13 @@ final class TrayController: NSObject {
                                        dpiPercent: dpiPercent,
                                        name: "Virtual Display",
                                        headless: headless)
-        // Skip the destroy+recreate when the live display already matches: a
-        // redundant reconfigure flashes the screen and drops the remote session
-        // for a moment, so re-selecting the current preset should be a no-op.
+        // Skip the destroy+recreate only when the LIVE mode matches too. An
+        // external tool (RustDesk "change resolution") can switch the display
+        // while our config snapshot is unchanged; comparing only `display.config`
+        // would then silently leave the user on the wrong resolution.
         let started = CFAbsoluteTimeGetCurrent()
         let target = "\(cfg.logicalWidth)x\(cfg.logicalHeight)@\(Int(cfg.refreshRate)) hidpi=\(cfg.hidpi) headless=\(cfg.headless)"
-        if display.config == cfg {
+        if display.matches(cfg) {
             displayLog.info("apply.skip target=\(target, privacy: .public)")
             applied = cfg
             persist(cfg)

@@ -70,6 +70,13 @@ bool vsc_set_main_display(uint32_t displayID);
 /// active, or there is only one active display. Returns the number disabled.
 int vsc_disable_other_displays(uint32_t keepDisplayID);
 
+/// Disable one specific display (needed to retire a leftover virtual display
+/// whose HiDPI mode family cannot be rebuilt). When `remember` is true the ID
+/// is recorded so vsc_restore_displays() can bring it back on teardown; pass
+/// false for a permanent retire (a broken leftover must never resurrect on
+/// the next launch). Returns true on success.
+bool vsc_disable_display(uint32_t displayID, bool remember);
+
 /// Re-enable all displays previously disabled by vsc_disable_other_displays().
 /// Idempotent; safe to call when nothing was disabled.
 void vsc_restore_displays(void);

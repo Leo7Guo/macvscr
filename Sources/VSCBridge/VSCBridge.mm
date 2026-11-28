@@ -388,6 +388,27 @@ int vsc_disable_other_displays(uint32_t keepDisplayID) {
     return disabled;
 }
 
+bool vsc_disable_display(uint32_t displayID, bool remember) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+    VSCSetDisplayEnabledFn setEnabled = vsc_set_display_enabled_fn();
+    if (!setEnabled) return false;
+    CGDisplayConfigRef config = NULL;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+    CGError e = setEnabled(config, (CGDirectDisplayID)displayID, false);
+    if (e == kCGErrorSuccess) {
+        CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        // Only headless shutdowns are reversible. A retired broken leftover
+        // must stay off across launches, otherwise deinit's restore brings
+        // the 1x ghost back and we loop forever.
+        if (remember) vsc_remember_disabled(displayID);
+        os_log_info(VSCLog(), "disable.one id=%u ok=1 remember=%d", displayID, remember);
+        return true;
+    }
+    CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    os_log_info(VSCLog(), "disable.one id=%u ok=0 err=%d", displayID, e);
+    return false;
+}
+
 void vsc_restore_displays(void) {
     if (s_disabledCount == 0) return;
     VSCSetDisplayEnabledFn setEnabled = vsc_set_display_enabled_fn();
