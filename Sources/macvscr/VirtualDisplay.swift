@@ -294,12 +294,24 @@ public final class VirtualDisplay {
                 self?.policyWatchdog = nil
                 return
             }
+            // Recompute from the policy rather than from `policyMirroredIDs`:
+            // if the FIRST mirror attempt failed that array is empty, and a
+            // bookkeeping-only check would never repair anything.
+            let n = vsc_list_displays(nil, 0)
             var drifted = false
-            for id in self.policyMirroredIDs {
-                if CGDisplayIsInMirrorSet(id) == 0
-                    || CGDisplayMirrorsDisplay(id) != self.displayID {
-                    drifted = true
-                    break
+            if n > 0 {
+                var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
+                let written = vsc_list_displays(&raw, Int32(n))
+                for info in raw.prefix(Int(written)) where !info.isVirtual && info.id != 0 {
+                    let fp = DisplayFingerprint(vendor: info.vendor,
+                                                model: info.model,
+                                                serial: info.serial)
+                    guard self.displayPolicy.role(for: fp) == .mirror else { continue }
+                    if CGDisplayIsInMirrorSet(info.id) == 0
+                        || CGDisplayMirrorsDisplay(info.id) != self.displayID {
+                        drifted = true
+                        break
+                    }
                 }
             }
             if drifted {
