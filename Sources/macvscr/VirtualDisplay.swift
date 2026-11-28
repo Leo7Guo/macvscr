@@ -166,9 +166,10 @@ public final class VirtualDisplay {
     /// orphan can never create a zero-display state. Orphans are marked retired
     /// first (no restore path may resurrect them) and disabled through the
     /// policy helper, which deliberately does NOT record them for teardown.
-    private func retireOrphanVirtualDisplays(keeping keepID: CGDirectDisplayID) {
+    @discardableResult
+    private func retireOrphanVirtualDisplays(keeping keepID: CGDirectDisplayID) -> Bool {
         let n = vsc_list_displays(nil, 0)
-        guard n > 0 else { return }
+        guard n > 0 else { return false }
         var raw = [VSCDisplayInfo](repeating: VSCDisplayInfo(), count: Int(n))
         let written = vsc_list_displays(&raw, Int32(n))
         let displays: [DisplayPlan.Display] = raw.prefix(Int(written)).map { info in
@@ -182,18 +183,21 @@ public final class VirtualDisplay {
                 isMain: info.isMain)
         }
         let orphans = DisplayPlan.orphanVirtualIDs(in: displays, keeping: keepID)
-        guard !orphans.isEmpty else { return }
+        guard !orphans.isEmpty else { return false }
+        var retired = 0
         for id in orphans {
             // Mark before disabling: vsc_remember_disabled skips retired IDs,
             // so a later teardown cannot bring the ghost back online.
             vsc_mark_retired(id)
             if vsc_set_display_enabled(id, false) {
+                retired += 1
                 displayLog.info("orphan.retire id=\(id, privacy: .public) kept=\(keepID, privacy: .public)")
             } else {
                 displayLog.error("orphan.disable.fail id=\(id, privacy: .public) kept=\(keepID, privacy: .public)")
             }
         }
-        vdiag("orphan.retire ids=\(orphans) kept=\(keepID)")
+        vdiag("orphan.retire ids=\(orphans) kept=\(keepID) disabled=\(retired)")
+        return retired > 0
     }
 
     /// Mirror every policy-selected target that is not mirrored yet. Idempotent
@@ -537,18 +541,16 @@ public final class VirtualDisplay {
             // displayID must be current before applyDisplayPolicy so the plan
             // can exclude our own screen from mirror/disable targets.
             displayID = newID
-            applyDisplayPolicy(cfg)
-            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public) mirrored=\(self.policyMirroredIDs.count, privacy: .public) intent=\(cfg.headless, privacy: .public)")
-            vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) fallback=\(fallback) main=\(CGMainDisplayID())")
-            // Promoting to main + disabling other screens commits a global
-            // CGConfigureDisplay transaction. That transaction drops the
-            // virtual display's HiDPI mode family entirely (only 1x modes
-            // remain), so merely switching modes cannot restore 2x — the mode
-            // no longer exists. Re-apply settings AFTER headless setup so
-            // WindowServer re-registers the 2x mode, then selects it.
+            // Establish HiDPI BEFORE the policy transaction. Both reassert and
+            // the policy commit a global CGConfigureDisplay transaction; doing
+            // the mode switch last tears down the mirror set that applyDisplay-
+            // Policy just created and can push the display back to 1x.
             if !fallback {
                 _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
             }
+            applyDisplayPolicy(cfg)
+            displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public) mirrored=\(self.policyMirroredIDs.count, privacy: .public) intent=\(cfg.headless, privacy: .public)")
+            vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) fallback=\(fallback) main=\(CGMainDisplayID())")
         } else if previousWasHeadless {
             // Leaving headless: un-mirror and re-enable exactly what we touched
             // (no blanket restore), then give the new display the menu bar.
@@ -579,7 +581,12 @@ public final class VirtualDisplay {
         // still lingering from an earlier process. This never touches the old
         // display we just destroyed, and can never leave a zero-display state
         // because `newID` is confirmed online before we get here.
-        retireOrphanVirtualDisplays(keeping: newID)
+        if retireOrphanVirtualDisplays(keeping: newID) {
+            // Disabling an orphan commits another global display transaction;
+            // put the mirror/main state back without recreating anything.
+            retryMirrorTargets()
+            _ = vsc_set_main_display(newID)
+        }
         if fallback {
             displayLog.error("create.fallback new=\(newID, privacy: .public) fallback=1x logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) uuid=\(self.displayUUID(newID), privacy: .public)")
         } else {
@@ -730,6 +737,11 @@ public final class VirtualDisplay {
                 if !switched, let ref = self.ref {
                     _ = self.reapply(ref, cfg, capacity: (pw, ph))
                 }
+                // A mode-switch transaction can drop the mirror set and hand
+                // the menu bar back to the dummy plug. Re-assert both without
+                // recreating the display, so remote capture stays stable.
+                self.retryMirrorTargets()
+                _ = vsc_set_main_display(id)
                 return
             }
             attempts += 1
