@@ -106,4 +106,24 @@ final class DisplayPolicyTests: XCTestCase {
         XCTAssertTrue(r.disableIDs.isEmpty)
         XCTAssertEqual(r.mainID, 100)
     }
+
+    func testOrphanVirtualIDsExcludesOwnDisplayAndPhysicalDisplays() {
+        let virtualFP = DisplayFingerprint(vendor: 0xEEEE, model: 1, serial: 1)
+        let ours = display(100, virtualFP, virtual: true)
+        let orphan1 = display(101, DisplayFingerprint(vendor: 0xEEEE, model: 2, serial: 2), virtual: true)
+        let orphan2 = display(102, DisplayFingerprint(vendor: 0xEEEE, model: 3, serial: 3), virtual: true)
+        let nullID = display(0, DisplayFingerprint(vendor: 0xEEEE, model: 4, serial: 4), virtual: true)
+        let dummyD = display(200, dummy)
+        let realD = display(300, real)
+
+        let found = DisplayPlan.orphanVirtualIDs(
+            in: [ours, orphan1, dummyD, realD, orphan2, nullID], keeping: 100)
+        XCTAssertEqual(found, [101, 102], "only OTHER virtual displays are orphans")
+    }
+
+    func testOrphanVirtualIDsEmptyWhenOnlyOursOnline() {
+        let ours = display(100, DisplayFingerprint(vendor: 0xEEEE, model: 1, serial: 1), virtual: true)
+        let dummyD = display(200, dummy)
+        XCTAssertTrue(DisplayPlan.orphanVirtualIDs(in: [ours, dummyD], keeping: 100).isEmpty)
+    }
 }
