@@ -11,9 +11,16 @@ public struct DisplayValidation: Equatable, Sendable {
     public var invalidIdentity: Bool
     public var suspiciousFlags: Bool
     public var modeCount: Int
+    /// True when the display is ACTUALLY scanning out the requested pixel and
+    /// point size — not merely exposing that mode in its family. Without this
+    /// check a display sitting at 1x is accepted while the 2x mode exists, and
+    /// the HiDPI watchdog then runs forever issuing transactions that tear
+    /// down mirror sets and steal the main display.
+    public var currentIsTarget: Bool
 
     public init(online: Bool, hasUUID: Bool, hasMode: Bool, hasTargetMode: Bool,
-                invalidIdentity: Bool, suspiciousFlags: Bool, modeCount: Int) {
+                invalidIdentity: Bool, suspiciousFlags: Bool, modeCount: Int,
+                currentIsTarget: Bool = true) {
         self.online = online
         self.hasUUID = hasUUID
         self.hasMode = hasMode
@@ -21,16 +28,18 @@ public struct DisplayValidation: Equatable, Sendable {
         self.invalidIdentity = invalidIdentity
         self.suspiciousFlags = suspiciousFlags
         self.modeCount = modeCount
+        self.currentIsTarget = currentIsTarget
     }
 
-    /// A display is only accepted when it is fully registered and shows the
-    /// requested mode. `uuid=none` must never be treated as success.
+    /// A display is only accepted when it is fully registered AND currently
+    /// scanning out the requested mode. `uuid=none` must never be success.
     public var valid: Bool {
-        online && hasUUID && hasMode && hasTargetMode && !invalidIdentity && !suspiciousFlags
+        online && hasUUID && hasMode && hasTargetMode && currentIsTarget
+            && !invalidIdentity && !suspiciousFlags
     }
 
     public var summary: String {
-        "online=\(online) uuid=\(hasUUID) mode=\(hasMode) target=\(hasTargetMode)"
+        "online=\(online) uuid=\(hasUUID) mode=\(hasMode) target=\(hasTargetMode) current=\(currentIsTarget)"
             + " invalidIdentity=\(invalidIdentity) suspicious=\(suspiciousFlags) modes=\(modeCount)"
     }
 }
