@@ -250,6 +250,22 @@ public final class VirtualDisplay {
             adopt(id, cfg: cfg)
             return true
         }
+        // Never adopt a leftover display at 1x when the requested HiDPI mode is
+        // missing. An adopted display has no local CGVirtualDisplay ref, so we
+        // cannot re-apply settings to register the 2x mode family — we would be
+        // stuck at 1x forever (and the watchdog can only re-select a mode that
+        // is not there). Return nil so create() builds a fresh display we own,
+        // with the right mode family. Leave the leftover online; the headless
+        // promote step will take main and disable it.
+        if cfg.hidpi {
+            displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild (no 2x mode family on leftover)")
+            // Retire the leftover so create() builds a fresh descriptor: a
+            // reused virtual-display object cannot re-register the HiDPI mode
+            // family after RustDesk (or a display transaction) changed it.
+            let disabled = vsc_disable_display(id, false)
+            displayLog.info("create.retire_leftover id=\(id, privacy: .public) disabled=\(disabled, privacy: .public)")
+            return nil
+        }
         let fallbackCfg = DisplayRecovery.fallback(of: cfg)
         let oneX = validate(id, fallbackCfg)
         if oneX.valid {
@@ -257,7 +273,7 @@ public final class VirtualDisplay {
             adopt(id, cfg: fallbackCfg)
             return true
         }
-        displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public)")
+        displayLog.error("create.slot_occupied id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=rebuild")
         return nil
     }
 
@@ -412,9 +428,27 @@ public final class VirtualDisplay {
         config = nil
     }
 
+    /// True when the live display is scanning out exactly `cfg`'s mode. An
+    /// external tool (RustDesk "change resolution", display settings, another
+    /// virtual-display utility) can switch the mode behind our back while the
+    /// persisted config still says something else — compare the real mode, not
+    /// just our config snapshot.
+    public func matches(_ cfg: VirtualDisplayConfig) -> Bool {
+        guard config == cfg, displayID != 0,
+              let m = CGDisplayCopyDisplayMode(displayID) else { return false }
+        return m.pixelWidth == Int(cfg.physicalWidth)
+            && m.pixelHeight == Int(cfg.physicalHeight)
+            && m.width == Int(cfg.logicalWidth)
+            && m.height == Int(cfg.logicalHeight)
+    }
+
     /// WindowServer registers the 2x mode asynchronously and can take tens of
-    /// seconds for some geometries. Poll once the initial switch has failed, so
-    /// the desktop never stays stuck at 1x (half-size UI).
+    /// seconds for some geometries. Fast retry gets us onto 2x at startup; once
+    /// there, a low-frequency watchdog restores the exact mode if an external
+    /// tool switches it (RustDesk "change resolution" does exactly this). The
+    /// watchdog only touches the mode when it actually differs, so it does not
+    /// generate display-config transactions — and thus no remote-view SWITCH —
+    /// while everything is already correct.
     private func startHiDPIRetryIfNeeded(_ cfg: VirtualDisplayConfig) {
         hidpiRetry?.cancel()
         hidpiRetry = nil
@@ -425,25 +459,57 @@ public final class VirtualDisplay {
         let ph = cfg.physicalHeight
         let lw = UInt32((Double(pw) / cfg.scale).rounded())
         let lh = UInt32((Double(ph) / cfg.scale).rounded())
-        if vsc_apply_hidpi_mode(id, pw, ph, lw, lh) { return }
+
+        func isTargetMode() -> Bool {
+            guard let m = CGDisplayCopyDisplayMode(id) else { return false }
+            return m.pixelWidth == Int(pw) && m.pixelHeight == Int(ph)
+                && m.width == Int(lw) && m.height == Int(lh)
+        }
 
         var attempts = 0
+        var watching = false
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
             guard let self, self.displayID == id else { return }
+            if isTargetMode() {
+                if !watching {
+                    watching = true
+                    timer.schedule(deadline: .now() + 3, repeating: 3)
+                    displayLog.info("hidpi.watchdog.on id=\(id, privacy: .public) target=\(lw)x\(lh) px=\(pw)x\(ph)")
+                }
+                return
+            }
+            if watching {
+                // External change: restore the exact requested mode on the
+                // SAME display (no destroy/create, so the display ID and any
+                // remote capture target stay stable).
+                let switched = vsc_apply_hidpi_mode(id, pw, ph, lw, lh)
+                displayLog.info("hidpi.watchdog.restore id=\(id, privacy: .public) switched=\(switched, privacy: .public)")
+                if !switched, let ref = self.ref {
+                    _ = self.reapply(ref, cfg, capacity: (pw, ph))
+                }
+                return
+            }
             attempts += 1
             // A headless display-config transaction can drop the HiDPI mode
             // family entirely. Switching modes alone then can never succeed —
             // re-apply settings periodically to re-register the 2x mode when
             // we own the display (nil ref = adopted display, re-select only).
-            if vsc_apply_hidpi_mode(id, pw, ph, lw, lh) || attempts >= 120 {
+            if vsc_apply_hidpi_mode(id, pw, ph, lw, lh) {
+                watching = true
+                timer.schedule(deadline: .now() + 3, repeating: 3)
+                displayLog.info("hidpi.watchdog.on id=\(id, privacy: .public) after=\(attempts, privacy: .public) attempts")
+                return
+            }
+            if attempts >= 120 {
+                displayLog.error("hidpi.retry.exhausted id=\(id, privacy: .public) target=\(lw)x\(lh)@2x")
                 self.hidpiRetry?.cancel()
                 self.hidpiRetry = nil
                 return
             }
             if attempts % 2 == 0, let ref = self.ref {
-                _ = self.reapply(ref, cfg, capacity: (cfg.physicalWidth, cfg.physicalHeight))
+                _ = self.reapply(ref, cfg, capacity: (pw, ph))
             }
         }
         timer.resume()
