@@ -27,10 +27,45 @@ public final class PresetLibrary: ObservableObject {
 
     // MARK: Load / save
 
+    /// One-time marker: built-ins have been merged into the editable library.
+    /// It stops a deleted built-in from reappearing on the next launch.
+    private static let seededDefaultsKey = "macvscr.presetLibrarySeeded"
+
     public func load() {
-        guard let data = try? Data(contentsOf: Self.fileURL) else { presets = []; return }
-        // Tolerant: any decode failure → empty, never crash the tray.
-        presets = (try? JSONDecoder().decode([CustomPreset].self, from: data)) ?? []
+        guard let data = try? Data(contentsOf: Self.fileURL) else {
+            // No library yet (fresh install, or the file was removed): the
+            // built-in resolutions are the starting favourites.
+            presets = Presets.defaultPresets
+            persist()
+            UserDefaults.standard.set(true, forKey: Self.seededDefaultsKey)
+            return
+        }
+        guard let decoded = try? JSONDecoder().decode([CustomPreset].self, from: data) else {
+            // Corrupt library: keep the file untouched rather than replacing it.
+            presets = []
+            return
+        }
+        presets = decoded
+        if !UserDefaults.standard.bool(forKey: Self.seededDefaultsKey) {
+            mergeDefaults()
+        }
+    }
+
+    /// Upgrade path for libraries created before built-ins were editable:
+    /// append every built-in resolution that is not already present, so the
+    /// management window lists and controls all of them.
+    private func mergeDefaults() {
+        let existing = Set(presets.map(Self.geometryKey))
+        let missing = Presets.defaultPresets.filter { !existing.contains(Self.geometryKey($0)) }
+        presets.append(contentsOf: missing)
+        persist()
+        UserDefaults.standard.set(true, forKey: Self.seededDefaultsKey)
+    }
+
+    /// A resolution's identity for de-duplication: two rows describing the
+    /// same logical geometry and density are the same favourite.
+    private static func geometryKey(_ p: CustomPreset) -> String {
+        "\(p.logicalWidth)x\(p.logicalHeight)@\(p.hidpi ? p.effectiveDpiPercent : 100)"
     }
 
     private func persist() {

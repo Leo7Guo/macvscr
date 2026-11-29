@@ -45,6 +45,33 @@ public final class VirtualDisplay {
     public private(set) var displayID: CGDirectDisplayID = 0
     public private(set) var config: VirtualDisplayConfig?
 
+    /// Attached to a leftover virtual display we do NOT own (the previous
+    /// process died). It can be re-moded in place, but must never be destroyed
+    /// or recreated — that is exactly the WindowServer crash path.
+    private var isAttached = false
+
+    /// Previous launch died before startup completed. Suppresses immediate
+    /// create/reconfigure so a persistent failure cannot become a crash loop.
+    private var crashRecovery = false
+
+    /// Serialises reconfigure calls; AppKit can deliver a second action while a
+    /// slow mode transaction is still settling.
+    private var isReconfiguring = false
+
+    /// Guards the one-shot "replace the attached leftover" recovery so the
+    /// recursive create() call can never re-enter adoption.
+    private var isReplacingGhost = false
+
+    /// Depth of in-flight create() calls. The create loop pumps the run loop
+    /// (to receive display-change notifications), which could otherwise deliver
+    /// a menu action that starts a nested reconfigure.
+    private var createDepth = 0
+
+    public func enterCrashRecovery() {
+        crashRecovery = true
+        displayLog.error("startup.crash_recovery active=1 action=attach_only")
+    }
+
     /// Set when mirroring the dummy plug demonstrably drops the requested
     /// HiDPI mode. 2x always wins: the mirror is rolled back and not retried
     /// until the user changes the display policy explicitly.
@@ -431,6 +458,8 @@ public final class VirtualDisplay {
 
     @discardableResult
     public func create(_ cfg: VirtualDisplayConfig, allowStartupFallback: Bool = true) -> Bool {
+        createDepth += 1
+        defer { createDepth -= 1 }
         let started = CFAbsoluteTimeGetCurrent()
         let previousID = displayID
         let previousWasHeadless = headlessActive
@@ -446,17 +475,25 @@ public final class VirtualDisplay {
         displayLog.info("create.begin old=\(previousID, privacy: .public) oldUUID=\(self.displayUUID(previousID), privacy: .public) new=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) hz=\(Int(cfg.refreshRate), privacy: .public) hidpi=\(cfg.hidpi, privacy: .public) headless=\(cfg.headless, privacy: .public)")
         vdiag("create.begin old=\(previousID) new=\(cfg.logicalWidth)x\(cfg.logicalHeight) px=\(cfg.physicalWidth)x\(cfg.physicalHeight) hidpi=\(cfg.hidpi) headless=\(cfg.headless)")
 
-        // 0. Reuse a display left behind by a previous process when it already
-        //    covers the requested config; otherwise record the occupied slot.
+        // Refuse before touching WindowServer: an over-spec descriptor (e.g.
+        // 3440×1440 @2x on UHD 630) asserts inside reconfigureDisplays().
+        guard DisplayRecovery.fitsHardware(cfg) else {
+            displayLog.error("create.rejected target=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) reason=exceeds_gpu_ceiling cap=\(DisplayRecovery.maxPhysicalWidth)x\(DisplayRecovery.maxPhysicalHeight)")
+            return false
+        }
+
+        // 0. Attach to a display left behind by a previous process instead of
+        //    retiring it and building a second one.
         if oldRef == nil, previousID == 0, let adopted = adoptOrphan(for: cfg) {
             return adopted
         }
 
-        // Keep a generous descriptor ceiling and pre-register the common 2x
-        // sizes, so a later switch is a pure mode selection (no rebuild, no
-        // re-apply, stable UUID, no mirror transaction).
-        let capacity: (UInt32, UInt32) = (max(cfg.physicalWidth, 2560),
-                                          max(cfg.physicalHeight, 2400))
+        // Descriptor ceiling is the GPU-supported maximum, not the requested
+        // size, so a later in-place re-apply can add any in-limit mode. Only
+        // the common sizes are pre-registered to keep the initial mode list
+        // small (WindowServer is fragile with large families).
+        let capacity: (UInt32, UInt32) = (DisplayRecovery.maxPhysicalWidth,
+                                          DisplayRecovery.maxPhysicalHeight)
         modeFamily = Self.commonModes
         if !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }) {
             modeFamily.append((cfg.physicalWidth, cfg.physicalHeight))
@@ -492,9 +529,12 @@ public final class VirtualDisplay {
         // 1. Create once + validate with bounded backoff. Retries only re-apply
         //    settings; the old display stays alive until a replacement passes
         //    every check, so there is never a moment with zero displays.
-        let deadline = Date().addingTimeInterval(DisplayRecovery.budget)
+        // Crash recovery gets a short budget: a retry storm here is exactly
+        // what saturates the CPU and re-crashes WindowServer.
+        let deadline = Date().addingTimeInterval(crashRecovery ? 8 : DisplayRecovery.budget)
         while true {
             if ensureObject(cfg, label: "phase=2x"), pending != nil {
+                pumpDisplayNotifications()
                 let v = validate(pendingID, cfg)
                 vdiag("create.phase2x attempt=\(session.attempts) id=\(pendingID) valid=\(v.valid) modes=\(v.modeCount) \(v.summary)")
                 if v.valid {
@@ -509,7 +549,7 @@ public final class VirtualDisplay {
             let now = Date()
             if now >= deadline { break }
             let delay = min(DisplayRecovery.delay(afterAttempt: session.attempts), deadline.timeIntervalSince(now))
-            Thread.sleep(forTimeInterval: max(0.2, delay))
+            pumpDisplayNotifications(max(0.2, delay))
         }
 
         // Release the failed object exactly once before any fallback; keeping it
@@ -526,6 +566,7 @@ public final class VirtualDisplay {
         if oldRef == nil && allowStartupFallback {
             let fb = DisplayRecovery.startupFallback(of: cfg)
             if let (r, id, applied) = makeDisplay(fb, capacity: capacity) {
+                pumpDisplayNotifications()
                 let v = validate(id, fb, physical: (fb.logicalWidth, fb.logicalHeight))
                 if v.valid {
                     displayLog.error("create.startup_fallback requested=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x effective=\(fb.logicalWidth)x\(fb.logicalHeight)@1x applied=\(applied, privacy: .public) reason=\(lastReason, privacy: .public)")
@@ -636,6 +677,7 @@ public final class VirtualDisplay {
                                   _ cfg: VirtualDisplayConfig, context: String) -> Bool {
         guard cfg.hidpi, id != 0 else { return true }
         for attempt in 1...12 {
+            pumpDisplayNotifications(0.25)
             let v = validate(id, cfg)
             if v.online && v.currentIsTarget {
                 displayLog.info("mode.verify.ok context=\(context, privacy: .public) id=\(id, privacy: .public) attempt=\(attempt, privacy: .public)")
@@ -646,10 +688,22 @@ public final class VirtualDisplay {
             }
             _ = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
                                      cfg.logicalWidth, cfg.logicalHeight)
-            Thread.sleep(forTimeInterval: 0.25)
         }
         displayLog.error("mode.verify.fail context=\(context, privacy: .public) id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
         return false
+    }
+
+    /// CoreGraphics publishes display-configuration changes on the main run
+    /// loop. `create` blocks that loop, so a display this process just created
+    /// can report an empty mode table to `CGDisplayCopyDisplayMode` even though
+    /// the server already has it (other processes see the correct modes).
+    /// Pump briefly so the change notification is consumed before validating.
+    private func pumpDisplayNotifications(_ seconds: TimeInterval = 0.4) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            _ = RunLoop.current.run(mode: .default, before: deadline)
+            Thread.sleep(forTimeInterval: 0.01)
+        }
     }
 
     private func validate(_ id: CGDirectDisplayID, _ cfg: VirtualDisplayConfig,
@@ -674,28 +728,83 @@ public final class VirtualDisplay {
                                  currentIsTarget: currentIsTarget)
     }
 
+    /// A virtual display left behind by a dead process can no longer be owned
+    /// (a CGVirtualDisplay belongs to its creator), so its mode family is
+    /// frozen: it can switch among the modes it happens to have registered, but
+    /// can never gain another one. Attach long enough to keep a screen online,
+    /// then replace it once with a display we own. The replacement is created
+    /// while the leftover is still online and the leftover is retired only
+    /// after the new display is validated, so there is never a zero-display
+    /// moment. In crash recovery we only attach and never create.
     private func adoptOrphan(for cfg: VirtualDisplayConfig) -> Bool? {
         let id = vsc_online_virtual_display()
-        vdiag("adoptOrphan scan found=\(id)")
+        vdiag("attachOrphan scan found=\(id)")
         guard id != 0 else { return nil }
-        let exact = validate(id, cfg)
-        vdiag("adoptOrphan id=\(id) valid=\(exact.valid) modes=\(exact.modeCount) summary=\(exact.summary)")
-        // Never adopt: a CGVirtualDisplay belongs to the process that created
-        // it, so an "adopted" screen would become an orphan again the moment we
-        // exit and we could not destroy it. Retire the leftover and build one
-        // we own — never leave a second virtual display online.
-        let others = onlineNonVirtualDisplays(excluding: id)
-        guard !others.isEmpty else {
-            displayLog.error("create.orphan.blocked id=\(id, privacy: .public) reason=\(exact.summary, privacy: .public) action=fail_no_other_display (refusing to risk zero displays)")
-            return false
+
+        displayLog.info("attach.begin id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) crashRecovery=\(self.crashRecovery, privacy: .public)")
+        isAttached = true
+        displayID = id
+        ref = nil
+        refCapacity = (DisplayRecovery.maxPhysicalWidth, DisplayRecovery.maxPhysicalHeight)
+        modeFamily = []
+        headlessActive = cfg.headless
+
+        var effective = liveConfig(id, headless: cfg.headless) ?? cfg
+        if !crashRecovery, DisplayRecovery.fitsHardware(cfg),
+           vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
+                                cfg.logicalWidth, cfg.logicalHeight),
+           validate(id, cfg).currentIsTarget {
+            effective = cfg
+            displayLog.info("attach.mode.applied id=\(id, privacy: .public) logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) hidpi=\(cfg.hidpi, privacy: .public)")
+        } else {
+            displayLog.error("attach.mode.kept id=\(id, privacy: .public) live=\(effective.logicalWidth)x\(effective.logicalHeight) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) crashRecovery=\(self.crashRecovery, privacy: .public)")
         }
-        vsc_mark_retired(id)
-        guard vsc_set_display_enabled(id, false) else {
-            displayLog.error("create.orphan.disable.fail id=\(id, privacy: .public) summary=\(exact.summary, privacy: .public) others=\(others, privacy: .public)")
-            return false
+        config = effective
+
+        // A leftover can never accept a mode it did not register, which is why
+        // every other preset silently does nothing. Replace it once, without
+        // ever taking the last screen down.
+        if !crashRecovery, !isReplacingGhost {
+            isReplacingGhost = true
+            displayLog.info("attach.replace.begin ghost=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) live=\(effective.logicalWidth)x\(effective.logicalHeight)")
+            let replaced = create(cfg, allowStartupFallback: false)
+            isReplacingGhost = false
+            if replaced, let live = config {
+                displayLog.info("attach.replace.done ghost=\(id, privacy: .public) new=\(self.displayID, privacy: .public) logical=\(live.logicalWidth)x\(live.logicalHeight)")
+                return true
+            }
+            // Replacement failed: keep the attached screen exactly as it was.
+            isAttached = true
+            displayID = id
+            ref = nil
+            refCapacity = (DisplayRecovery.maxPhysicalWidth, DisplayRecovery.maxPhysicalHeight)
+            modeFamily = []
+            headlessActive = cfg.headless
+            config = effective
+            displayLog.error("attach.replace.fail ghost=\(id, privacy: .public) action=keep_attached")
         }
-        displayLog.info("create.leftover.retired id=\(id, privacy: .public) others=\(others, privacy: .public) summary=\(exact.summary, privacy: .public)")
-        return nil
+
+        if effective.headless && !crashRecovery {
+            applyDisplayPolicy(effective)
+        }
+        onEffectiveConfigChanged?(effective)
+        return true
+    }
+
+    /// The mode the attached display is actually scanning out right now.
+    private func liveConfig(_ id: CGDirectDisplayID, headless: Bool) -> VirtualDisplayConfig? {
+        guard let m = CGDisplayCopyDisplayMode(id), m.width > 0, m.height > 0 else { return nil }
+        let pw = UInt32(m.pixelWidth)
+        let lw = UInt32(m.width)
+        let hidpi = pw > lw
+        let percent = hidpi ? Int((Double(pw) / Double(lw) * 100).rounded()) : nil
+        return VirtualDisplayConfig(logicalWidth: UInt32(m.width),
+                                    logicalHeight: UInt32(m.height),
+                                    hidpi: hidpi,
+                                    refreshRate: m.refreshRate,
+                                    dpiPercent: percent,
+                                    name: "Virtual Display",
+                                    headless: headless)
     }
 
     /// Online displays that are not virtual (used to prove the machine keeps a
@@ -720,9 +829,11 @@ public final class VirtualDisplay {
         // timer, watchdog and mirror helpers all guard on `config?.headless`
         // and `displayID`, so leaving them stale makes every repair a no-op.
         ref = newRef
-        refCapacity = (max(cfg.physicalWidth, 2560), max(cfg.physicalHeight, 2400))
+        refCapacity = (DisplayRecovery.maxPhysicalWidth, DisplayRecovery.maxPhysicalHeight)
         displayID = newID
         config = cfg
+        isAttached = false
+        crashRecovery = false
         if !cfg.hidpi { mirrorSuppressed = false }
 
         // A display ID can be reused right after the previous process's leftover
@@ -814,6 +925,17 @@ public final class VirtualDisplay {
     /// our own display so the next process can create one (a killed process can
     /// leave the virtual display registered until logout).
     public func shutdown() {
+        if isAttached {
+            // We do not own this descriptor; leave the leftover online (it is
+            // the only screen) and just clear our bookkeeping.
+            displayLog.info("shutdown.attached id=\(self.displayID, privacy: .public) action=leave_online")
+            ref = nil
+            refCapacity = nil
+            displayID = 0
+            config = nil
+            isAttached = false
+            return
+        }
         displayLog.info("shutdown.request id=\(self.displayID, privacy: .public)")
         destroy()
     }
@@ -834,6 +956,7 @@ public final class VirtualDisplay {
         refCapacity = nil
         displayID = 0
         config = nil
+        isAttached = false
     }
 
     /// True when the live display is scanning out exactly `cfg`'s mode. An
@@ -949,16 +1072,41 @@ public final class VirtualDisplay {
     ///    fails, the old configuration is rebuilt.
     @discardableResult
     public func reconfigure(_ cfg: VirtualDisplayConfig) -> Bool {
-        if ref != nil {
+        guard createDepth == 0 else {
+            displayLog.error("reconfigure.creating target=\(cfg.logicalWidth)x\(cfg.logicalHeight) action=drop")
+            return false
+        }
+        guard !isReconfiguring else {
+            displayLog.error("reconfigure.busy target=\(cfg.logicalWidth)x\(cfg.logicalHeight) action=drop")
+            return false
+        }
+        isReconfiguring = true
+        defer { isReconfiguring = false }
+
+        guard DisplayRecovery.fitsHardware(cfg) else {
+            displayLog.error("reconfigure.rejected target=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) reason=exceeds_gpu_ceiling cap=\(DisplayRecovery.maxPhysicalWidth)x\(DisplayRecovery.maxPhysicalHeight)")
+            return false
+        }
+
+        // An owned OR attached virtual display is re-moded in place: apply the
+        // new settings on the same CGVirtualDisplay and select the mode. The
+        // old "destroy then recreate" path is what triggers WindowServer's
+        // reconfigureDisplays() assertion on this GPU.
+        if displayID != 0, ref != nil || isAttached {
             if let cap = refCapacity,
                DisplayRecovery.canApplyInPlace(physicalWidth: cfg.physicalWidth,
                                                physicalHeight: cfg.physicalHeight,
-                                               capacity: (width: cap.0, height: cap.1)),
-               modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }),
+                                               capacity: cap),
                selectExisting(cfg) {
                 return true
             }
-            return safeRebuild(cfg)
+            displayLog.error("reconfigure.inplace.fail id=\(self.displayID, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) action=keep_current")
+            return false
+        }
+
+        if crashRecovery {
+            displayLog.error("reconfigure.suppressed target=\(cfg.logicalWidth)x\(cfg.logicalHeight) reason=crash_recovery_no_display")
+            return false
         }
         return create(cfg)
     }
@@ -969,9 +1117,40 @@ public final class VirtualDisplay {
         let started = CFAbsoluteTimeGetCurrent()
         let id = displayID
         let previousWasHeadless = headlessActive
-        let ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
+        // A geometry that was not pre-registered can still be added to the
+        // SAME descriptor with applySettings — no destroy/recreate needed.
+        if let r = ref, let cap = refCapacity,
+           !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }),
+           DisplayRecovery.canApplyInPlace(physicalWidth: cfg.physicalWidth,
+                                           physicalHeight: cfg.physicalHeight,
+                                           capacity: cap) {
+            modeFamily.append((cfg.physicalWidth, cfg.physicalHeight))
+            let reapplied = reapply(r, cfg, capacity: cap)
+            // applySettings alone only queues the new family; WindowServer
+            // merges it when a configuration transaction completes.
+            let recommitted = vsc_recommit_current_mode(id)
+            displayLog.info("mode.reapply id=\(id, privacy: .public) ok=\(reapplied, privacy: .public) recommit=\(recommitted, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)")
+        }
+        // WindowServer registers a newly re-applied mode family asynchronously;
+        // the target mode can appear a few seconds after applySettings returns.
+        // Keep selecting + pumping instead of failing on the first attempt.
+        var ok = false
+        var v = DisplayValidation(online: false, hasUUID: false, hasMode: false,
+                                 hasTargetMode: false, invalidIdentity: false,
+                                 suspiciousFlags: false, modeCount: 0,
+                                 currentIsTarget: false)
+        for attempt in 1...12 {
+            ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
                                       cfg.logicalWidth, cfg.logicalHeight)
-        let v = validate(id, cfg)
+            pumpDisplayNotifications(0.3)
+            v = validate(id, cfg)
+            if ok, v.valid {
+                if attempt > 1 {
+                    displayLog.info("mode.select.retry id=\(id, privacy: .public) attempt=\(attempt, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)")
+                }
+                break
+            }
+        }
         displayLog.info("mode.select id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) ok=\(ok, privacy: .public) valid=\(v.valid, privacy: .public) \(v.summary, privacy: .public)")
         guard ok, v.valid else { return false }
 
@@ -989,47 +1168,6 @@ public final class VirtualDisplay {
         let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
         displayLog.info("mode.select.done id=\(id, privacy: .public) logical=\(cfg.logicalWidth)x\(cfg.logicalHeight) hidpi=\(cfg.hidpi, privacy: .public) ms=\(ms, privacy: .public)")
         return true
-    }
-
-    /// Rebuild the descriptor for a size that is not in the current family or
-    /// exceeds its envelope. Requires another online non-virtual display (the
-    /// dummy plug) so remote always has a capture target. On failure the old
-    /// configuration is rebuilt; this returns false so the caller reports it.
-    private func safeRebuild(_ cfg: VirtualDisplayConfig) -> Bool {
-        guard let oldCfg = config, ref != nil else { return create(cfg) }
-        let others = onlineNonVirtualDisplays(excluding: displayID)
-        guard !others.isEmpty else {
-            displayLog.error("reconfigure.rebuild.refused target=\(cfg.logicalWidth)x\(cfg.logicalHeight) reason=no_other_display_keep_current")
-            return false
-        }
-        let started = CFAbsoluteTimeGetCurrent()
-        displayLog.info("reconfigure.rebuild.begin target=\(cfg.logicalWidth)x\(cfg.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight, privacy: .public) others=\(others, privacy: .public)")
-        destroyVirtual()
-        if create(cfg, allowStartupFallback: false) {
-            // A descriptor that is online but not main / not mirrored is a
-            // degraded state (the remote would capture the dummy instead).
-            // Treat it as failure and restore the old configuration.
-            let mainOK = CGMainDisplayID() == displayID
-            let mirrorOK = !cfg.headless || others.isEmpty || !policyMirroredIDs.isEmpty
-            if !mainOK || !mirrorOK {
-                displayLog.error("reconfigure.rebuild.degraded target=\(cfg.logicalWidth)x\(cfg.logicalHeight) mainOK=\(mainOK, privacy: .public) mirrorOK=\(mirrorOK, privacy: .public) action=restore")
-                destroyVirtual()
-                if create(oldCfg, allowStartupFallback: false) {
-                    displayLog.error("reconfigure.rebuild.restored logical=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) reason=degraded")
-                }
-                return false
-            }
-            let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
-            displayLog.info("reconfigure.rebuild.done target=\(cfg.logicalWidth)x\(cfg.logicalHeight) ms=\(ms, privacy: .public)")
-            return true
-        }
-        displayLog.error("reconfigure.rebuild.fail target=\(cfg.logicalWidth)x\(cfg.logicalHeight) restoring=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight)")
-        if create(oldCfg, allowStartupFallback: false) {
-            displayLog.error("reconfigure.rebuild.restored logical=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) hidpi=\(oldCfg.hidpi, privacy: .public)")
-            return false
-        }
-        displayLog.error("reconfigure.rebuild.no_display old=\(oldCfg.logicalWidth)x\(oldCfg.logicalHeight) others=\(others, privacy: .public)")
-        return false
     }
 
     deinit {

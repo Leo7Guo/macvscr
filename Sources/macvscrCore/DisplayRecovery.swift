@@ -51,6 +51,23 @@ public enum DisplayRecovery {
     /// Total time budget spent trying to register the requested (HiDPI) mode.
     public static let budget: TimeInterval = 60
 
+    /// Conservative physical-pixel ceiling of the host GPU. Mac mini 8,1
+    /// (Intel UHD 630) tops out at 4096×2304; a larger virtual descriptor
+    /// (e.g. 3440×1440 @2x = 6880×2880) makes WindowServer assert inside
+    /// `reconfigureDisplays()` and spins the CPU. Configs above this must be
+    /// rejected BEFORE any display transaction is issued.
+    public static let maxPhysicalWidth: UInt32 = 4096
+    public static let maxPhysicalHeight: UInt32 = 2304
+
+    public static func fitsHardware(physicalWidth: UInt32, physicalHeight: UInt32) -> Bool {
+        physicalWidth > 0 && physicalHeight > 0
+            && physicalWidth <= maxPhysicalWidth && physicalHeight <= maxPhysicalHeight
+    }
+
+    public static func fitsHardware(_ cfg: VirtualDisplayConfig) -> Bool {
+        fitsHardware(physicalWidth: cfg.physicalWidth, physicalHeight: cfg.physicalHeight)
+    }
+
     public static func delay(afterAttempt attempt: Int) -> TimeInterval {
         guard attempt >= 1 else { return backoff[0] }
         return backoff[min(attempt - 1, backoff.count - 1)]

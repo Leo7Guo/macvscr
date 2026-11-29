@@ -27,18 +27,16 @@ public struct Preset: Equatable {
         return "\(logicalWidth / g):\(logicalHeight / g)"
     }
 
+    /// Short display name used when the preset is migrated into the editable
+    /// library. Every row is a favourite; there is no pinned/special entry.
+    public var name: String { key == "mb13" ? "MBP" : aspectLabel }
+
     public var menuLabel: String {
-        let label = key == "mb13" ? "MBP" : aspectLabel
-        return "\(label) • \(logicalWidth)x\(logicalHeight)\(hidpi ? " @2X" : "")"
+        "\(name) • \(logicalWidth)x\(logicalHeight)\(hidpi ? " @2X" : "")"
     }
 }
 
 public enum Presets {
-    /// Default pinned favourite shown at the top of the 「常用」 menu area.
-    /// It is still defined exactly once in `all`; the menu renders this key
-    /// first and skips it in the builtin section.
-    public static let pinnedDefaultKey = "mb13"
-
     /// One merged list (iMac presets folded in, distinguished by tail).
     public static let all: [Preset] = [
         Preset(key: "1080p",   physicalWidth: 1920, physicalHeight: 1080, hidpi: false, tail: "· 1080p"),
@@ -61,4 +59,17 @@ public enum Presets {
     public static let heights: [UInt32] = [800, 1080, 1200, 1440, 1600, 2160]
 
     public static func find(key: String) -> Preset? { all.first { $0.key == key } }
+
+    /// The built-in resolutions as editable library entries. They are seeded
+    /// once into `PresetLibrary`; from then on every row is managed exactly
+    /// like a user-created one (rename, edit, delete, reorder).
+    public static var defaultPresets: [CustomPreset] {
+        all.map { p in
+            CustomPreset(name: p.name,
+                         logicalWidth: p.logicalWidth,
+                         logicalHeight: p.logicalHeight,
+                         hidpi: p.hidpi,
+                         dpiPercent: nil)
+        }
+    }
 }

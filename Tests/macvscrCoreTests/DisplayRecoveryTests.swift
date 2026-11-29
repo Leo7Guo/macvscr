@@ -68,6 +68,30 @@ final class DisplayRecoveryTests: XCTestCase {
             "4K cannot fit a 2560x1600 descriptor; caller must rebuild")
     }
 
+    func testHardwareCeilingRejectsOversizedVirtualDescriptors() {
+        // 3440×1440 @2x = 6880×2880 made WindowServer assert on Intel UHD 630.
+        let uw2x = VirtualDisplayConfig(logicalWidth: 3440, logicalHeight: 1440,
+                                        hidpi: true, refreshRate: 60,
+                                        name: "Virtual Display", headless: true)
+        XCTAssertFalse(DisplayRecovery.fitsHardware(uw2x))
+
+        let imac27 = VirtualDisplayConfig(logicalWidth: 2560, logicalHeight: 1440,
+                                          hidpi: true, refreshRate: 60,
+                                          name: "Virtual Display", headless: true)
+        XCTAssertFalse(DisplayRecovery.fitsHardware(imac27),
+                       "5120×2880 exceeds the UHD 630 ceiling")
+
+        XCTAssertTrue(DisplayRecovery.fitsHardware(
+            physicalWidth: DisplayRecovery.maxPhysicalWidth,
+            physicalHeight: DisplayRecovery.maxPhysicalHeight))
+        XCTAssertFalse(DisplayRecovery.fitsHardware(
+            physicalWidth: DisplayRecovery.maxPhysicalWidth + 1,
+            physicalHeight: 1080))
+        XCTAssertTrue(DisplayRecovery.fitsHardware(
+            physicalWidth: 3840, physicalHeight: 2160),
+            "4K fits; only above 4096×2304 must be refused")
+    }
+
     func testStartupFallbackKeepsLogicalSizeWithoutSilentShrink() {
         let cfg = VirtualDisplayConfig(logicalWidth: 1280, logicalHeight: 800,
                                        hidpi: true, refreshRate: 60,
