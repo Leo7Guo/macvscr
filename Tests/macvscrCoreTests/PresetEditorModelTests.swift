@@ -200,17 +200,17 @@ final class PresetEditorModelTests: XCTestCase {
     // MARK: - densitySuffix
 
     func testDensitySuffix() {
-        XCTAssertEqual(Geometry.densitySuffix(scale: 2), "@2x")
-        XCTAssertEqual(Geometry.densitySuffix(scale: 1.5), "@1.5x")
-        XCTAssertEqual(Geometry.densitySuffix(scale: 3), "@3x")
-        XCTAssertEqual(Geometry.densitySuffix(scale: 1), "@1x")
+        XCTAssertEqual(Geometry.densitySuffix(scale: 2), "@2X")
+        XCTAssertEqual(Geometry.densitySuffix(scale: 1.5), "@1.5X")
+        XCTAssertEqual(Geometry.densitySuffix(scale: 3), "@3X")
+        XCTAssertEqual(Geometry.densitySuffix(scale: 1), "@1X")
     }
 
     func testDensitySuffixFromDpiPercent() {
-        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: nil), "@2x")
-        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 200), "@2x")
-        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 150), "@1.5x")
-        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 300), "@3x")
+        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: nil), "@2X")
+        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 200), "@2X")
+        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 150), "@1.5X")
+        XCTAssertEqual(Geometry.densitySuffix(dpiPercent: 300), "@3X")
     }
 
     // MARK: - Default UI preferences

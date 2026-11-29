@@ -96,7 +96,7 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(retina.menuLabel(hidpi: false, dpiPercent: nil), "16:9 • 1920x1080")
         XCTAssertEqual(oneX.menuLabel(hidpi: true, dpiPercent: nil), "16:9 • 1920x1080 @2X")
         XCTAssertEqual(oneX.menuLabel(hidpi: false, dpiPercent: nil), "16:9 • 1920x1080")
-        XCTAssertEqual(retina.menuLabel(hidpi: true, dpiPercent: 150), "16:9 • 1920x1080 @1.5x")
+        XCTAssertEqual(retina.menuLabel(hidpi: true, dpiPercent: 150), "16:9 • 1920x1080 @1.5X")
         // Stored labels are unchanged so the management window still reflects
         // each preset's own HiDPI setting.
         XCTAssertEqual(retina.menuLabel, "16:9 • 1920x1080 @2X")

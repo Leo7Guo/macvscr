@@ -109,16 +109,17 @@ public enum Geometry {
         return UInt32((Double(physical) / scale).rounded())
     }
 
-    /// Density suffix string, e.g. "@2x" (scale 2), "@1.5x" (scale 1.5).
+    /// Density suffix string, e.g. "@2X" (scale 2), "@1.5X" (scale 1.5).
     /// Integer scales render without a decimal; others keep one decimal place.
+    /// Always upper-case X so the tray, management window and DPI menu agree.
     public static func densitySuffix(scale: Double) -> String {
         if scale == scale.rounded() {
-            return "@\(Int(scale))x"
+            return "@\(Int(scale))X"
         }
-        return String(format: "@%.1fx", scale)
+        return String(format: "@%.1fX", scale)
     }
 
-    /// Density suffix from a DPI percent (nil = 200% = "@2x").
+    /// Density suffix from a DPI percent (nil = 200% = "@2X").
     public static func densitySuffix(dpiPercent: Int?) -> String {
         densitySuffix(scale: Double(dpiPercent ?? 200) / 100)
     }

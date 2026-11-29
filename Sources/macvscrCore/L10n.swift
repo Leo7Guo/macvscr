@@ -59,7 +59,7 @@ public enum L10n {
         "Whitelist · normal": "白名单 · 正常显示",
         "Blacklist · mirror only": "黑名单 · 仅作为镜像",
         "Blacklist · disabled": "黑名单 · 关闭",
-        "HiDPI / Retina @2x": "HiDPI / Retina 2 倍",
+        "HiDPI / Retina @2X": "HiDPI / Retina 2 倍",
         "Headless (main + disable others)": "无头（主屏 + 关闭其它屏）",
         "Launch at Login": "登录时启动",
         "Render the virtual display at Retina density.": "以 Retina 密度渲染虚拟屏。",

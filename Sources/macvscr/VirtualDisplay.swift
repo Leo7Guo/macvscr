@@ -685,7 +685,7 @@ public final class VirtualDisplay {
             _ = reapply(ref, cfg, capacity: capacity)
         }
         let ok = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight, lw, lh)
-        displayLog.info("hidpi.reassert context=\(context, privacy: .public) id=\(id, privacy: .public) hasRef=\(ref != nil, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+        displayLog.info("hidpi.reassert context=\(context, privacy: .public) id=\(id, privacy: .public) hasRef=\(ref != nil, privacy: .public) ok=\(ok, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2X")
         return ok
     }
 
@@ -708,7 +708,7 @@ public final class VirtualDisplay {
             _ = vsc_apply_hidpi_mode(id, cfg.physicalWidth, cfg.physicalHeight,
                                      cfg.logicalWidth, cfg.logicalHeight)
         }
-        displayLog.error("mode.verify.fail context=\(context, privacy: .public) id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2x")
+        displayLog.error("mode.verify.fail context=\(context, privacy: .public) id=\(id, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)@2X")
         return false
     }
 
@@ -1074,7 +1074,7 @@ public final class VirtualDisplay {
                 return
             }
             if attempts >= 120 {
-                displayLog.error("hidpi.retry.exhausted id=\(id, privacy: .public) target=\(lw)x\(lh)@2x")
+                displayLog.error("hidpi.retry.exhausted id=\(id, privacy: .public) target=\(lw)x\(lh)@2X")
                 self.hidpiRetry?.cancel()
                 self.hidpiRetry = nil
                 return

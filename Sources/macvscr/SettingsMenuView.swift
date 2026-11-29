@@ -9,7 +9,7 @@ import AppKit
 /// Each handler receives the desired state and returns the resulting state
 /// (so a failed toggle — e.g. a permission error — visually rolls back).
 final class SettingsMenuView: NSView {
-    private let hiButton = SettingsMenuView.checkbox(L10n.s("HiDPI / Retina @2x"), tag: 1)
+    private let hiButton = SettingsMenuView.checkbox(L10n.s("HiDPI / Retina @2X"), tag: 1)
     private let headlessButton = SettingsMenuView.checkbox(L10n.s("Headless (main + disable others)"), tag: 2)
     private let loginButton = SettingsMenuView.checkbox(L10n.s("Launch at Login"), tag: 3)
 
