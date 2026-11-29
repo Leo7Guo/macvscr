@@ -77,4 +77,16 @@ public struct CustomPreset: Codable, Identifiable, Hashable {
             .replacingOccurrences(of: "@2x", with: "@2X")
         return trimmed.isEmpty ? res : "\(trimmed) • \(res)"
     }
+
+    /// Tray-row label rendered with a caller-supplied density instead of this
+    /// preset's own. HiDPI is a global switch in the tray, so the row must show
+    /// `@2X` only while HiDPI is actually on — the stored `hidpi` describes the
+    /// preset's edit-time value and must not contradict the live menu.
+    public func menuLabel(hidpi: Bool, dpiPercent: Int?) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let suffix = hidpi ? " " + Geometry.densitySuffix(dpiPercent: dpiPercent) : ""
+        let res = "\(logicalWidth)x\(logicalHeight)\(suffix)"
+            .replacingOccurrences(of: "@2x", with: "@2X")
+        return trimmed.isEmpty ? res : "\(trimmed) • \(res)"
+    }
 }
