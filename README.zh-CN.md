@@ -63,6 +63,8 @@ macvscr status | stop | start | restart | uninstall
 
 如果仍然卡，**关掉 HiDPI**。逻辑分辨率（工作区大小和字体/图标尺寸）保持不变，只是物理 backing store 降到 1×——例如 `899×1096 @2x`（3.94MP）变成 `899×1096 @1x`（0.99MP），GPU 合成和远程编码的像素数直接砍掉 75%。远程窗口很小时，放弃 Retina 锐利度肉眼几乎看不出来。只有当远程窗口接近全屏显示时，才有必要保持 HiDPI 开启。
 
+在 Intel Mac + RustDesk 上实测：同一块 `852×1018` 屏从 `@2x` 切到 `@1x`，编码 CPU 从约 80% 降到约 25%。可复现的基准脚本见 `Tests/FPS_BENCHMARK.md`，完整分析见 `docs/2026-11-29-fps-analysis.md`。
+
 **Launch at Login** 是一个勾选框，用于安装/移除用户级 LaunchAgent（`~/Library/LaunchAgents/npm.macvscr.plist`），指向稳定的 `~/.macvscr/macvscr.app`。它在**下次登录**时生效，不影响当前正在运行的实例。plist 里不写分辨率参数——应用启动时会从 `config.json` 恢复上次的配置（分辨率、HiDPI、DPI、headless）。这与 `macvscr setup` 安装的登录服务等价：菜单开关与命令行共用一个 label 和同一份状态。
 
 ## 配置文件
