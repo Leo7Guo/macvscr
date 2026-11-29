@@ -38,15 +38,19 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(Presets.widths, Presets.widths.sorted())
     }
 
-    func testPinnedDefaultPresetExists() {
-        XCTAssertNotNil(Presets.find(key: "mb13"), "pinned preset missing")
-        XCTAssertEqual(Presets.pinnedDefaultKey, "mb13",
-                       "mb13 must stay pinned at the top of 常用")
-        XCTAssertEqual(Presets.all.filter { $0.key == Presets.pinnedDefaultKey }.count, 1,
-                       "pinned preset must exist exactly once in the builtin list")
+    func testBuiltinsAreSeededAsEditablePresets() {
+        let seeded = Presets.defaultPresets
+        XCTAssertEqual(seeded.count, Presets.all.count,
+                       "every built-in resolution must become an editable row")
+        XCTAssertEqual(Set(seeded.map { $0.resolutionLabel }).count, seeded.count,
+                       "seeded rows must not contain duplicate resolutions")
+        for p in Presets.all {
+            XCTAssertTrue(seeded.contains { $0.menuLabel == p.menuLabel },
+                          "missing seeded row for \(p.key)")
+        }
     }
 
-    func testPinnedDefaultPresetGeometryAndLabel() {
+    func testDefaultPresetGeometryAndLabel() {
         guard let p = Presets.find(key: "mb13") else { return XCTFail() }
         XCTAssertEqual(p.physicalWidth, 2560)
         XCTAssertEqual(p.physicalHeight, 1600)

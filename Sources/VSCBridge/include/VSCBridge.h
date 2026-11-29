@@ -61,6 +61,13 @@ bool vsc_apply_hidpi_mode(uint32_t displayID,
                           uint32_t physicalW, uint32_t physicalH,
                           uint32_t logicalW, uint32_t logicalH);
 
+/// Re-commit the display's CURRENT mode in a display transaction. WindowServer
+/// merges a mode family added via applySettings only when a configuration
+/// transaction completes; without this, a newly registered size stays invisible
+/// to CGDisplayCopyAllDisplayModes until something else reconfigures the
+/// display. Harmless no-op when nothing changed. Returns true on success.
+bool vsc_recommit_current_mode(uint32_t displayID);
+
 // MARK: - Headless mode (opt-in)
 
 /// Whether the private display enable/disable SPI (CGSConfigureDisplayEnabled /

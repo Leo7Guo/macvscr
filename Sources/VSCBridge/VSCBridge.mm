@@ -200,6 +200,22 @@ bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
     return vsc_select_hidpi_mode(displayID, pw, ph, lw, lh) ? true : false;
 }
 
+bool vsc_recommit_current_mode(uint32_t displayID) {
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+    CGDisplayModeRef cur = CGDisplayCopyDisplayMode(displayID);
+    if (!cur) return false;
+    BOOL ok = NO;
+    CGDisplayConfigRef cfg = NULL;
+    if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess) {
+        CGError e1 = CGConfigureDisplayWithDisplayMode(cfg, displayID, cur, NULL);
+        CGError e2 = CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+        ok = (e1 == kCGErrorSuccess && e2 == kCGErrorSuccess);
+    }
+    CGDisplayModeRelease(cur);
+    os_log_info(VSCLog(), "recommit id=%u ok=%d", displayID, ok);
+    return ok ? true : false;
+}
+
 /// Build the settings for `cfg`, apply them and select the HiDPI mode when
 /// requested. Shared by creation and in-place retries so retries never have to
 /// recreate the CGVirtualDisplay (which reconfigures WindowServer and makes a

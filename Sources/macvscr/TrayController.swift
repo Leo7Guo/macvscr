@@ -30,6 +30,17 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// values and the menu-bar checkmarks in lockstep.
     private let settings = SettingsModel()
 
+    /// Coalesces rapid preset picks so only the last requested mode is applied.
+    private var pendingPresetSwitch: DispatchWorkItem?
+
+    /// Written before the first display transaction and removed once startup
+    /// has been stable for a few seconds. Its presence at launch means the
+    /// previous run died mid-startup, so we must not hammer WindowServer again.
+    private static var startupMarkerURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".macvscr/startup.inflight")
+    }
+
     private var logicalWidth: UInt32 = 3440
     private var aspect: Geometry.Aspect = .standard(.w21x9)
     private var hidpi = true
@@ -65,6 +76,18 @@ final class TrayController: NSObject, NSMenuDelegate {
         dpiPercent = initial.dpiPercent
         headless = initial.headless
         refreshRate = initial.refreshRate
+
+        // Crash-loop guard: a marker from the previous run means it died before
+        // startup finished. Attach to whatever is on screen instead of
+        // creating/reconfiguring immediately (that loop is what saturates the
+        // CPU and makes WindowServer assert).
+        if FileManager.default.fileExists(atPath: Self.startupMarkerURL.path) {
+            display.enterCrashRecovery()
+        }
+        try? FileManager.default.createDirectory(
+            at: Self.startupMarkerURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? Data().write(to: Self.startupMarkerURL)
 
         // Persist what actually scans out. A HiDPI request that falls back to
         // 1x is reported by VirtualDisplay; writing ONLY that value (never the
@@ -175,6 +198,14 @@ final class TrayController: NSObject, NSMenuDelegate {
                 self.commitPreview(preset)
             },
             revert: { [weak self] in self?.revertPreview() })
+
+        // Startup survived the risky window: clear the crash marker. If we are
+        // attached to a leftover (no owned ref) that is still a valid screen,
+        // so this counts as a stable start too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.display.displayID != 0 else { return }
+            try? FileManager.default.removeItem(at: Self.startupMarkerURL)
+        }
     }
 
     @objc private func presetsChanged() { rebuildMenu() }
@@ -439,54 +470,30 @@ final class TrayController: NSObject, NSMenuDelegate {
         apply()   // full rebuild: refresh rate is baked into the display mode
     }
 
+    /// The Resolution list IS the managed favourites list. Built-in
+    /// resolutions are seeded into `library.presets`, so every row here is
+    /// editable/deletable in the management window and shares the same status.
     private func presetsSubmenu() -> NSMenu {
         let m = NSMenu(); m.autoenablesItems = false
 
-        // Pinned default: mb13 is exactly 1280x800 @2x and is promoted to the        // top of "常用" (custom area), while keeping its original label and
-        // without adding a second entry. It is removed from the builtin list
-        // below so it appears exactly once.
-        let pinnedKey = Presets.pinnedDefaultKey
-        if let pinned = Presets.find(key: pinnedKey) {
-            let item = m.addItem(withTitle: pinned.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
+        for c in library.presets {
+            let item = m.addItem(withTitle: c.menuLabel, action: #selector(applyCustomPreset(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = pinned.key
-            if isActive(logicalW: pinned.logicalWidth, logicalH: pinned.logicalHeight, hidpi: pinned.hidpi) {
+            item.representedObject = c.id.uuidString
+            if isActive(c) {
                 item.state = .on
             }
         }
 
-        // User presets next, so everyday sizes stay visible without scrolling.
-        let customs = library.presets
-        if customs.isEmpty {
+        if library.presets.isEmpty {
             let add = m.addItem(withTitle: L10n.s("Add Preset…"), action: #selector(manageCustomPresets), keyEquivalent: "")
             add.target = self
             add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        } else {
-            for c in customs {
-                let item = m.addItem(withTitle: c.menuLabel, action: #selector(applyCustomPreset(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = c.id.uuidString
-                if isActive(logicalW: c.logicalWidth, logicalH: c.logicalHeight, hidpi: c.hidpi) {
-                    item.state = .on
-                }
-            }
-        }
-        // No separators inside Resolution: user presets and builtins form one
-        // continuous, drag-ordered list.
-        for p in Presets.all where p.key != pinnedKey {
-            let item = m.addItem(withTitle: p.menuLabel, action: #selector(applyPreset(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = p.key
-            if isActive(logicalW: p.logicalWidth, logicalH: p.logicalHeight, hidpi: p.hidpi) {
-                item.state = .on
-            }
         }
 
-        if !customs.isEmpty {
-            let manage = m.addItem(withTitle: L10n.s("Manage Presets…"), action: #selector(manageCustomPresets), keyEquivalent: "")
-            manage.target = self
-            manage.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
-        }
+        let manage = m.addItem(withTitle: L10n.s("Manage Presets…"), action: #selector(manageCustomPresets), keyEquivalent: "")
+        manage.target = self
+        manage.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
         return m
     }
 
@@ -586,12 +593,16 @@ final class TrayController: NSObject, NSMenuDelegate {
         Geometry.reducedRatio(width: logicalWidth, height: logicalHeight)
     }
 
-    private func isActive(logicalW: UInt32, logicalH: UInt32, hidpi: Bool) -> Bool {
+    /// True when `p` describes the committed (live) configuration. Every row
+    /// is treated alike: geometry, density AND the effective DPI percentage
+    /// must match, so a non-default DPI preset also gets its checkmark.
+    private func isActive(_ p: CustomPreset) -> Bool {
         guard let a = applied else { return false }
-        // Match geometry + that the applied DPI % is the default (200/nil), so a
-        // preset only shows checked when density is at its default scaling.
-        let dpiIsDefault = (a.dpiPercent ?? 200) == 200
-        return a.logicalWidth == logicalW && a.logicalHeight == logicalH && a.hidpi == hidpi && dpiIsDefault
+        let dpiMatches = !p.hidpi || (a.dpiPercent ?? 200) == p.effectiveDpiPercent
+        return a.logicalWidth == p.logicalWidth
+            && a.logicalHeight == p.logicalHeight
+            && a.hidpi == p.hidpi
+            && dpiMatches
     }
 
     /// "Physical: W×H · aspect" with an appended "· @NNN%" only when a non-default
@@ -657,20 +668,19 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     // MARK: Actions
 
-    @objc func applyPreset(_ s: NSMenuItem) {
-        guard let key = s.representedObject as? String, let p = Presets.find(key: key) else { return }
-        logicalWidth = p.logicalWidth
-        aspect = Geometry.aspectFromExact(width: p.logicalWidth, height: p.logicalHeight)
-        hidpi = p.hidpi
-        dpiPercent = nil   // built-in presets don't carry a DPI %; reset to default
-        apply()
-    }
-
     @objc func applyCustomPreset(_ s: NSMenuItem) {
         guard let idStr = s.representedObject as? String,
               let id = UUID(uuidString: idStr),
               let c = library.find(id: id) else { return }
-        commitPreview(c) // tray selection = committed, not a timed preview
+        // Debounce: rapid picks collapse to the last one, so WindowServer never
+        // sees a queue of overlapping mode transactions.
+        pendingPresetSwitch?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingPresetSwitch = nil
+            self?.commitPreview(c) // tray selection = committed, not a timed preview
+        }
+        pendingPresetSwitch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     @objc func manageCustomPresets() {
@@ -838,7 +848,12 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     /// Release the virtual display before the process exits, so a restart does
     /// not inherit a stale registration (SIGTERM/SIGINT path).
-    func shutdown() { display.shutdown() }
+    func shutdown() {
+        pendingPresetSwitch?.cancel()
+        pendingPresetSwitch = nil
+        display.shutdown()
+        try? FileManager.default.removeItem(at: Self.startupMarkerURL)
+    }
 
     // MARK: Apply
 
@@ -850,6 +865,16 @@ final class TrayController: NSObject, NSMenuDelegate {
                                        dpiPercent: dpiPercent,
                                        name: "Virtual Display",
                                        headless: headless)
+        // Refuse over-spec configs before any display transaction. On the
+        // Intel UHD 630 a 3440×1440 @2x (=6880×2880) descriptor asserts inside
+        // WindowServer's reconfigureDisplays().
+        guard DisplayRecovery.fitsHardware(cfg) else {
+            displayLog.error("apply.rejected target=\(self.logicalWidth)x\(self.logicalHeight) physical=\(cfg.physicalWidth)x\(cfg.physicalHeight) reason=exceeds_gpu_ceiling")
+            notify(title: L10n.s("Resolution too large"),
+                   body: L10n.s("This screen exceeds the GPU limit (max 4096×2304). Current screen unchanged."))
+            if rebuildMenu { self.rebuildMenu() }
+            return
+        }
         // Skip the destroy+recreate only when the LIVE mode matches too. An
         // external tool (RustDesk "change resolution") can switch the display
         // while our config snapshot is unchanged; comparing only `display.config`
