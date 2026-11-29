@@ -1151,17 +1151,26 @@ public final class VirtualDisplay {
         let previousWasHeadless = headlessActive
         // A geometry that was not pre-registered can still be added to the
         // SAME descriptor with applySettings — no destroy/recreate needed.
+        // A density change (1x ↔ 2x, or a DPI % change) ALSO needs a re-apply:
+        // a 1x apply only publishes 1:1 modes, so the 2x backing mode a Retina
+        // target needs does not exist until applySettings runs at the new scale.
+        // `modeFamily` lists common physical sizes but says nothing about which
+        // backing family is loaded — checking only the physical size silently
+        // skips this re-apply (1704x2036 is in commonModes even at 1x), which is
+        // why toggling HiDPI on from a 1x screen used to fail with target=false.
+        let densityChanged = config?.scale != cfg.scale
+        let physicalMissing = !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) })
         if let r = ref, let cap = refCapacity,
-           !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) }),
+           (densityChanged || physicalMissing),
            DisplayRecovery.canApplyInPlace(physicalWidth: cfg.physicalWidth,
                                            physicalHeight: cfg.physicalHeight,
                                            capacity: cap) {
-            modeFamily.append((cfg.physicalWidth, cfg.physicalHeight))
+            if physicalMissing { modeFamily.append((cfg.physicalWidth, cfg.physicalHeight)) }
             let reapplied = reapply(r, cfg, capacity: cap)
             // applySettings alone only queues the new family; WindowServer
             // merges it when a configuration transaction completes.
             let recommitted = vsc_recommit_current_mode(id)
-            displayLog.info("mode.reapply id=\(id, privacy: .public) ok=\(reapplied, privacy: .public) recommit=\(recommitted, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)")
+            displayLog.info("mode.reapply id=\(id, privacy: .public) ok=\(reapplied, privacy: .public) recommit=\(recommitted, privacy: .public) density=\(densityChanged, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight)")
         }
         // WindowServer registers a newly re-applied mode family asynchronously;
         // the target mode can appear a few seconds after applySettings returns.
