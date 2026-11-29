@@ -62,6 +62,8 @@ Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Wid
 
 If it is still laggy, **turn off HiDPI**. This keeps the logical geometry (workspace size and text/icon sizes) exactly the same but drops the physical backing store to 1× — e.g. `899×1096 @2x` (3.94 MP) becomes `899×1096 @1x` (0.99 MP), a 75% cut in pixels the GPU must compose and the remote tool must encode. At a small remote window there is no visible Retina benefit to give up. Keep HiDPI on only when the remote window is shown near full screen.
 
+Measured on an Intel Mac over RustDesk: switching the same `852×1018` display from `@2x` to `@1x` cut encoder CPU from ~80% to ~25%. A repeatable benchmark is in `Tests/FPS_BENCHMARK.md`; the full investigation is in `docs/2026-11-29-fps-analysis.md`.
+
 **Launch at Login** is a checkbox that installs/removes a user LaunchAgent
 (`~/Library/LaunchAgents/npm.macvscr.plist`) pointing at the stable
 `~/.macvscr/macvscr.app`. It takes effect at your **next login** and doesn't
@@ -146,6 +148,12 @@ cd npm && npm publish
 Sources/
   VSCBridge/         ObjC++ shim: declares CGVirtualDisplay*, exposes vsc_create/destroy/display_id
   macvscr/           Swift: TrayController, VirtualDisplay, Presets, Geometry, CLI, main
+Tests/
+  macvscrCoreTests/  XCTest cases (`swift test`)
+  FPS_BENCHMARK.md   manual remote-desktop encode-load benchmark + findings
+  measure_fps.sh     benchmark driver (CPU samples, encode-fail counters)
+  load_window.swift  synthetic constant-motion window used by the benchmark
+docs/                investigations / handoff notes (e.g. fps analysis, crash-fix handoff)
 .github/workflows/   ci.yml (build check), release.yml (tag → npm trusted publish)
 npm/                 publishable npm package (package.json, bin/macvscr.js, binaries/, README, LICENSE)
 ```
