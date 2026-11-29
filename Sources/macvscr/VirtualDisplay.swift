@@ -138,6 +138,13 @@ public final class VirtualDisplay {
     /// the new display. Retry briefly before giving up instead of rolling back.
     private func promoteWithRetry(_ id: CGDirectDisplayID, attempts: Int = 40,
                                   interval: TimeInterval = 0.25) -> (Bool, Int) {
+        // vsc_set_main_display always issues a full CGConfigureDisplay
+        // transaction (it even nudges the current main's origin) even when the
+        // target is ALREADY main. On startup the freshly created display is
+        // commonly main already, so the old code burned 20 × ~0.25s on no-op
+        // transactions while the menu was blocked. Short-circuit before any
+        // display transaction: nothing needs to change.
+        if id != 0, CGMainDisplayID() == id { return (true, 0) }
         for attempt in 1...attempts {
             if vsc_set_main_display(id) { return (true, attempt) }
             if attempt < attempts { Thread.sleep(forTimeInterval: interval) }
@@ -219,7 +226,16 @@ public final class VirtualDisplay {
         // mirror call get rejected while WindowServer is still settling the
         // main-display change. A real display owns the menu bar when present;
         // otherwise the virtual display stays main (classic headless).
-        _ = promoteWithRetry(plan.mainID, attempts: 20, interval: 0.25)
+        //
+        // Keep the startup budget short: a display that was just created may
+        // reject main promotion until WindowServer finishes merging its mode
+        // family. Burning 20 × 0.25s here blocked the menu for ~5s; a few
+        // attempts cover the common case, and anything still pending is
+        // repaired by the watchdog below (which re-checks main and retries).
+        let promoted = promoteWithRetry(plan.mainID, attempts: 4, interval: 0.25)
+        if !promoted.0 {
+            displayLog.error("policy.main.deferred attempts=\(promoted.1, privacy: .public) action=watchdog_repair")
+        }
         // Keep repairing mirror/main if an external tool rewrites the dummy
         // plug's mode later — that transaction silently drops our mirror set.
         startPolicyWatchdogIfNeeded()
@@ -539,9 +555,12 @@ public final class VirtualDisplay {
                 vdiag("create.phase2x attempt=\(session.attempts) id=\(pendingID) valid=\(v.valid) modes=\(v.modeCount) \(v.summary)")
                 if v.valid {
                     displayLog.info("create.valid attempt=\(session.attempts, privacy: .public) new=\(pendingID, privacy: .public) uuid=\(self.displayUUID(pendingID), privacy: .public)")
+                    // v.valid already requires currentIsTarget: this display
+                    // is scanning the exact requested mode, so commit can skip
+                    // its duplicate pre-policy re-apply.
                     return commit(pending!, pendingID, cfg: cfg, oldRef: oldRef, previousID: previousID,
                                   previousWasHeadless: previousWasHeadless,
-                                  started: started, session: session)
+                                  started: started, session: session, modeAlreadyCurrent: true)
                 }
                 lastReason = v.summary
                 displayLog.error("create.invalid attempt=\(session.attempts, privacy: .public) reason=\(v.summary, privacy: .public)")
@@ -824,7 +843,8 @@ public final class VirtualDisplay {
                         cfg: VirtualDisplayConfig, oldRef: VSCDisplayRef?,
                         previousID: CGDirectDisplayID, previousWasHeadless: Bool,
                         started: CFAbsoluteTime,
-                        session: CreateSession) -> Bool {
+                        session: CreateSession,
+                        modeAlreadyCurrent: Bool = false) -> Bool {
         // Publish the new display as current BEFORE any policy work: the retry
         // timer, watchdog and mirror helpers all guard on `config?.headless`
         // and `displayID`, so leaving them stale makes every repair a no-op.
@@ -848,7 +868,17 @@ public final class VirtualDisplay {
         if cfg.headless {
             // Establish HiDPI BEFORE the policy transaction, then verify AFTER
             // it: the mirror commit can tear the 2x mode down again.
-            _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
+            //
+            // If create() already validated that this display is scanning the
+            // exact target mode, re-registering the family here is a duplicate
+            // applySettings (~2s of polling for nothing). Skip it; the
+            // ensureTargetMode() check AFTER the policy transaction still
+            // catches a 2x mode torn down by mirroring and re-applies then.
+            if modeAlreadyCurrent {
+                displayLog.info("create.reassert.skip id=\(newID, privacy: .public) reason=validated_in_create")
+            } else {
+                _ = reassertHiDPI(newRef, newID, cfg, context: "commit.headless.enter")
+            }
             applyDisplayPolicy(cfg)
             displayLog.info("create.headless new=\(newID, privacy: .public) disabled=\(self.policyDisabledIDs.count, privacy: .public) mirrored=\(self.policyMirroredIDs.count, privacy: .public) intent=\(cfg.headless, privacy: .public)")
             vdiag("commit.headless new=\(newID) disabled=\(self.policyDisabledIDs.count) mirrored=\(self.policyMirroredIDs.count) main=\(CGMainDisplayID())")
@@ -876,7 +906,9 @@ public final class VirtualDisplay {
                 // The mirror transaction may have moved the menu bar to the
                 // dummy. Re-promote the virtual display: RustDesk captures the
                 // main display, so this is what keeps the remote screen right.
-                _ = promoteWithRetry(newID, attempts: 20, interval: 0.25)
+                // promoteWithRetry short-circuits when already main; a short
+                // budget is enough here because the watchdog repairs drift.
+                _ = promoteWithRetry(newID, attempts: 4, interval: 0.25)
             }
         } else if previousWasHeadless {
             // Leaving headless: un-mirror and re-enable exactly what we touched
