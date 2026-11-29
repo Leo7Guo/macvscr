@@ -84,6 +84,25 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(Presets.find(key: "imac27")?.menuLabel, "16:9 • 2560x1440 @2X")
     }
 
+    /// The tray renders preset names with the GLOBAL HiDPI switch, so a 2x
+    /// preset must read as plain 1x while HiDPI is off — and a 1x preset must
+    /// gain @2X while it is on. The stored preset value is left untouched.
+    func testTrayLabelFollowsGlobalHiDPI() {
+        // The tray renders CustomPreset rows with the LIVE density, regardless
+        // of what the row itself stored at edit time.
+        let retina = CustomPreset(name: "16:9", logicalWidth: 1920, logicalHeight: 1080, hidpi: true)
+        let oneX = CustomPreset(name: "16:9", logicalWidth: 1920, logicalHeight: 1080, hidpi: false)
+        XCTAssertEqual(retina.menuLabel(hidpi: true, dpiPercent: nil), "16:9 • 1920x1080 @2X")
+        XCTAssertEqual(retina.menuLabel(hidpi: false, dpiPercent: nil), "16:9 • 1920x1080")
+        XCTAssertEqual(oneX.menuLabel(hidpi: true, dpiPercent: nil), "16:9 • 1920x1080 @2X")
+        XCTAssertEqual(oneX.menuLabel(hidpi: false, dpiPercent: nil), "16:9 • 1920x1080")
+        XCTAssertEqual(retina.menuLabel(hidpi: true, dpiPercent: 150), "16:9 • 1920x1080 @1.5x")
+        // Stored labels are unchanged so the management window still reflects
+        // each preset's own HiDPI setting.
+        XCTAssertEqual(retina.menuLabel, "16:9 • 1920x1080 @2X")
+        XCTAssertEqual(oneX.menuLabel, "16:9 • 1920x1080")
+    }
+
     func testUW2560PresetExists() {
         XCTAssertNotNil(Presets.find(key: "uw2560"), "2560×1080 @2x preset missing")
     }

@@ -477,7 +477,10 @@ final class TrayController: NSObject, NSMenuDelegate {
         let m = NSMenu(); m.autoenablesItems = false
 
         for c in library.presets {
-            let item = m.addItem(withTitle: c.menuLabel, action: #selector(applyCustomPreset(_:)), keyEquivalent: "")
+            // HiDPI is a global switch: render the row with the LIVE density so
+            // the label never claims @2X while HiDPI is off (and vice versa).
+            let title = c.menuLabel(hidpi: hidpi, dpiPercent: dpiPercent)
+            let item = m.addItem(withTitle: title, action: #selector(applyCustomPreset(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = c.id.uuidString
             if isActive(c) {
@@ -598,11 +601,14 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// must match, so a non-default DPI preset also gets its checkmark.
     private func isActive(_ p: CustomPreset) -> Bool {
         guard let a = applied else { return false }
-        let dpiMatches = !p.hidpi || (a.dpiPercent ?? 200) == p.effectiveDpiPercent
-        return a.logicalWidth == p.logicalWidth
+        // The tray honours the global HiDPI switch when applying a preset, so
+        // compare against the live density rather than the preset's stored one.
+        let dpiMatches = !hidpi || (a.dpiPercent ?? 200) == (dpiPercent ?? 200)
+        // With HiDPI off, presets that only differ in density are equivalent;
+        // match their shared logical geometry.
+        let geometryMatches = a.logicalWidth == p.logicalWidth
             && a.logicalHeight == p.logicalHeight
-            && a.hidpi == p.hidpi
-            && dpiMatches
+        return geometryMatches && a.hidpi == hidpi && dpiMatches
     }
 
     /// "Physical: W×H · aspect" with an appended "· @NNN%" only when a non-default
@@ -676,8 +682,16 @@ final class TrayController: NSObject, NSMenuDelegate {
         // sees a queue of overlapping mode transactions.
         pendingPresetSwitch?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.pendingPresetSwitch = nil
-            self?.commitPreview(c) // tray selection = committed, not a timed preview
+            guard let self else { return }
+            self.pendingPresetSwitch = nil
+            // Tray selection = committed, not a timed preview. HiDPI is a global
+            // switch here: take geometry from the preset but keep the LIVE
+            // density so picking a row never silently re-enables @2X. The
+            // management window still edits/applies a preset's own density.
+            var effective = c
+            effective.hidpi = self.hidpi
+            effective.dpiPercent = self.dpiPercent
+            self.commitPreview(effective)
         }
         pendingPresetSwitch = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
