@@ -221,13 +221,20 @@ bool vsc_recommit_current_mode(uint32_t displayID) {
 /// recreate the CGVirtualDisplay (which reconfigures WindowServer and makes a
 /// physical monitor blink).
 static void vsc_add_mode_pair(NSMutableArray *modes, NSMutableSet *seen,
-                              uint32_t pw, uint32_t ph, double refresh) {
+                              uint32_t pw, uint32_t ph, double refresh,
+                              BOOL hidpi) {
     if (pw == 0 || ph == 0) return;
     NSString *key = [NSString stringWithFormat:@"%ux%u", pw, ph];
     if (![seen containsObject:key]) {
         [seen addObject:key];
         [modes addObject:[[CGVirtualDisplayMode alloc] initWithWidth:pw height:ph refreshRate:refresh]];
     }
+    // The pw/2 mode is the LOGICAL half of a Retina pair: it only belongs in
+    // the family when HiDPI is actually enabled. Registering it in a 1x config
+    // leaves a bogus half-size mode that WindowServer can pick, and (with the
+    // hiDPI flag set) wraps the whole family in a 2x backing. Skip it for 1x so
+    // the mode list is exactly the requested sizes.
+    if (!hidpi) return;
     uint32_t lw = pw / 2, lh = ph / 2;
     NSString *lkey = [NSString stringWithFormat:@"%ux%u", lw, lh];
     if (lw > 0 && lh > 0 && ![seen containsObject:lkey]) {
@@ -245,8 +252,12 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
     // The `hiDPI` flag tells macOS this is a Retina-style backing; the actual
     // backing scale is encoded by the mode list (full physical + a "logical"
     // mode at physical/scale). 1.5×+ reads as HiDPI to the system.
+    // Pre-registered extra sizes (extraCount) must NOT force this on: when a
+    // 1x config (scale==1) still declares hiDPI, WindowServer wraps every mode
+    // in a 2x backing family, so a plain 1x mode never registers and the
+    // display stays pinned at 2x even though the config asked for 1x.
     double scale = cfg->scale > 0 ? cfg->scale : 2.0;
-    s.hiDPI = (scale >= 1.5 || extraCount > 0) ? 1 : 0;
+    s.hiDPI = (scale >= 1.5) ? 1 : 0;
     NSMutableArray<CGVirtualDisplayMode *> *modes = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     CGVirtualDisplayMode *full =
@@ -264,10 +275,12 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
             [modes addObject:[[CGVirtualDisplayMode alloc] initWithWidth:lw height:lh refreshRate:cfg->refreshRate]];
         }
     }
-    // Pre-register every common 2x pair so later switches are pure mode
-    // selection (no re-apply, no rebuild, stable UUID).
+    // Pre-register every common size so later switches are pure mode selection
+    // (no re-apply, no rebuild, stable UUID). Each size gains its 2x logical
+    // half only when HiDPI is on.
+    BOOL hidpi = (s.hiDPI != 0);
     for (uint32_t i = 0; i < extraCount; i++) {
-        vsc_add_mode_pair(modes, seen, extraWidths[i], extraHeights[i], cfg->refreshRate);
+        vsc_add_mode_pair(modes, seen, extraWidths[i], extraHeights[i], cfg->refreshRate, hidpi);
     }
     s.modes = modes;
     BOOL applied = [vd applySettings:s];
