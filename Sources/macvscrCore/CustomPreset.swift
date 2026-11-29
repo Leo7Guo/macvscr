@@ -72,9 +72,7 @@ public struct CustomPreset: Codable, Identifiable, Hashable {
     /// lives in `name`; geometry stays explicit so two presets never collide.
     public var menuLabel: String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        let res = resolutionLabel
-            .replacingOccurrences(of: "×", with: "x")
-            .replacingOccurrences(of: "@2x", with: "@2X")
+        let res = resolutionLabel.replacingOccurrences(of: "×", with: "x")
         return trimmed.isEmpty ? res : "\(trimmed) • \(res)"
     }
 
@@ -86,7 +84,6 @@ public struct CustomPreset: Codable, Identifiable, Hashable {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         let suffix = hidpi ? " " + Geometry.densitySuffix(dpiPercent: dpiPercent) : ""
         let res = "\(logicalWidth)x\(logicalHeight)\(suffix)"
-            .replacingOccurrences(of: "@2x", with: "@2X")
         return trimmed.isEmpty ? res : "\(trimmed) • \(res)"
     }
 }
