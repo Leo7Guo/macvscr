@@ -124,6 +124,25 @@ RustDesk server              ~8%
 
 预期：`create.done ms=` 从 ~18000 降到 <5000，启动期间菜单可用，WindowServer 无新增崩溃。
 
+**✅ 已实施并提交（`bd24ab7`，2026-11-29 14:04 实机验证）**：
+
+```
+14:04:00.087 create.begin old=0
+14:04:00.464 attach.replace.begin ghost=1104977159
+14:04:00.464 create.begin old=1104977159
+14:04:04.785 create.valid attempt=2 new=4128835
+14:04:04.785 create.reassert.skip id=4128835 reason=validated_in_create   ← 优化 2 生效
+14:04:05.046 mode.verify.ok context=commit.post_policy attempt=1           ← 跳过安全
+14:04:05.047 create.done ... ms=4582.2 attempts=2 creates=1 reapplies=1    ← 4582ms
+14:04:05.047 attach.replace.done
+```
+
+- **启动耗时：~18000ms → 4582ms（降 74%）**，达成 <5000ms 目标。
+- `create.reassert.skip` 确认第 2 项生效；`mode.verify.ok attempt=1` 确认 policy 后模式完好，跳过重复 reapply 是安全的。
+- 未出现 `policy.main.deferred`，说明第 1 项（已是 main 提前返回）+ 第 3 项（4 次重试）组合后主屏没有遗留漂移。
+- 当前显示 `852x1018 / 1704x2036 / 60Hz`，`hidpi.watchdog.on` 是常规挂载（旧版同样有），无新增 WindowServer 崩溃报告，进程稳定。
+- `swift test`：116 用例全通过。线上 app 已替换为新版，旧版备份在 `~/.macvscr/macvscr.app.bak-startup-opt-20261129`。
+
 ### 4.3 其他遗留问题
 
 - **派生大 2x 模式（§5.2.3）**：`modeFamily` 预注册 1x 尺寸时系统派生 5120×2880。可在 `commonModes` 里去掉 >2048×1152 的 1x 项，或注册后过滤超大派生模式。收益有限（当前不会被选中），优先级低。
