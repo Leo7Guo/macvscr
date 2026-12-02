@@ -1,7 +1,7 @@
 {
   "name": "macvscr",
   "version": "0.5.0",
-  "description": "macOS menu-bar tool that creates controllable virtual displays — arbitrary resolution, HiDPI, aspect ratio, and iMac presets. Unblocks HiDPI screen-sharing on headless Macs.",
+  "description": "macOS menu-bar tool for controllable virtual displays and built-in display power control — arbitrary resolution, HiDPI, aspect ratio, and iMac presets.",
   "scripts": {
     "build:swift": "swift build -c release --arch arm64 --package-path ..",
     "build": "npm run build:swift && cp ../.build/release/macvscr binaries/macvscr-darwin-arm64 && npm pack",
@@ -38,6 +38,8 @@
     "resolution",
     "headless",
     "screen-sharing",
+    "built-in-display",
+    "display-control",
     "mac-mini",
     "imac",
     "cli"

@@ -15,5 +15,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build (arm64, release)
         run: swift build -c release --arch arm64
-      - name: Smoke test (--help; exits before any GUI)
-        run: .build/release/macvscr --help | head -5
+      - name: Smoke test CLI commands (exit before starting the tray)
+        run: |
+          .build/release/macvscr --help | head -5
+          .build/release/macvscr display status
+      - name: Smoke test npm display command routing
+        run: |
+          mkdir -p npm/binaries
+          cp .build/release/macvscr npm/binaries/macvscr-darwin-arm64
+          node npm/bin/macvscr.js display status

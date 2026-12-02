@@ -343,6 +343,7 @@ function printHelp() {
   console.log(`  ${C.cyan('macvscr stop')}          ${hint('stop (service + any background instance)')}`);
   console.log(`  ${C.cyan('macvscr restart')}       ${hint('restart the service')}`);
   console.log(`  ${C.cyan('macvscr uninstall')}     ${hint('full teardown (service + ~/.macvscr + shell alias)')}`);
+  console.log(`  ${C.cyan('macvscr display status|off|on')} ${hint('inspect or control the built-in display')}`);
   console.log('');
   console.log(hint('A menu-bar app needs your GUI session, so it starts at LOGIN, not boot.'));
 }
@@ -366,6 +367,13 @@ if (sub === 'setup' || sub === 'install') {
   setTimeout(start, 700);
 } else if (sub === 'status') {
   status();
+} else if (sub === 'display') {
+  const r = spawnSync(BIN, args, { stdio: 'inherit' });
+  if (r.error) {
+    console.error(`${tag()} ${C.red('failed to run display command:')} ${r.error.message}`);
+    process.exit(1);
+  }
+  process.exit(r.status == null ? 1 : r.status);
 } else if (sub === 'run') {
   if (isDetach(rest)) runBackground(stripDetach(rest));
   else runForeground(rest);

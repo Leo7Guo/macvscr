@@ -1,8 +1,14 @@
 import macvscrCore
 import AppKit
+import Darwin
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first == "display" {
+    exit(BuiltInDisplayCommand.run(Array(arguments.dropFirst())))
+}
 
 // Parse CLI args (all pixel values are LOGICAL).
-let cli = CLI.parse(Array(CommandLine.arguments.dropFirst()))
+let cli = CLI.parse(arguments)
 
 // Resolve the initial config: persisted (last run) -> built-in default,
 // then apply any explicit CLI overrides.

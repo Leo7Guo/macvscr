@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-一个 macOS 菜单栏工具，用于创建**可自由控制的虚拟显示器**——任意分辨率、HiDPI（Retina `@2x`）、宽高比，以及 iMac 预设。它解决 headless Mac（例如不接显示器的 Mac mini）远程屏幕共享被锁死在 1920×1080 非 HiDPI 的问题。
+一个 macOS 菜单栏工具，用于创建**可自由控制的虚拟显示器**并控制内置显示器电源——任意分辨率、HiDPI（Retina `@2x`）、宽高比，以及 iMac 预设。它解决 headless Mac（例如不接显示器的 Mac mini）远程屏幕共享被锁死在 1920×1080 非 HiDPI 的问题。
 
 npm 包：**[macvscr](https://www.npmjs.com/package/macvscr)** · 命令：`macvscr`
 
@@ -32,6 +32,7 @@ macvscr --width 2560 --ratio 16:9 --hidpi
 macvscr run -d --width 2560 --ratio 16:9
 macvscr setup --width 2560 --ratio 16:9
 macvscr status | stop | start | restart | uninstall
+macvscr display status | off | on
 ```
 
 ## 分辨率模型
@@ -45,7 +46,17 @@ macvscr status | stop | start | restart | uninstall
 
 ## 菜单栏
 
-点击显示器图标：**Presets ▸**（iMac 尺寸合并并带尾标）、**Width ▸ / Height ▸ / Aspect ▸**（各有 `Custom…` 输入对话框）、**HiDPI / Retina @2x**、**Quit**。宽/高/比例联动（宽度为主轴）。切换即实时重建显示器，无需重启。
+点击显示器图标：**Presets ▸**（iMac 尺寸合并并带尾标）、**Width ▸ / Height ▸ / Aspect ▸**（各有 `Custom…` 输入对话框）、**HiDPI / Retina @2x**、**Built-in Display**、**Quit**。宽/高/比例联动（宽度为主轴）。切换即实时重建显示器，无需重启。内屏菜单项可以断开或重新连接实体屏幕，同时保留 macvscr 虚拟屏幕。
+
+### 内置显示器控制
+
+```bash
+macvscr display status   # 查看连接状态和显示器 ID
+macvscr display off      # 断开内置显示器
+macvscr display on       # 重新连接
+```
+
+只有 iMac 本机还有另一个活动显示器时才能断开内屏。macvscr 创建的虚拟显示器就满足条件，因此远程屏幕共享时无需再接实体显示器。远程连接端电脑本身不算 iMac 的显示器。显示器 ID 会保存在 `~/Library/Application Support/macvscr/built-in-display.json`，CLI 退出后仍可用 `on` 恢复。此操作使用 macOS 当前用户会话的显示配置，实际行为取决于 Mac 机型和 macOS 版本。
 
 ## Headless / 屏幕共享
 
@@ -56,6 +67,7 @@ macvscr status | stop | start | restart | uninstall
 ## 原理
 
 - **Swift**（SPM，AppKit）。虚拟显示器走私有 `CGVirtualDisplay*` ObjC 类——它们位于**公开的 CoreGraphics 二进制**内，无需 `dlopen`，**SIP 保持开启**。ObjC 声明放在一个小的 `VSCBridge` target，对 Swift 暴露纯 C API。
+- 内置屏幕通过 CoreGraphics 当前用户会话的显示配置断开。断开前要求主机上仍有另一个活动显示器（例如 macvscr 虚拟屏幕），并保存显示器 ID 供之后重新连接。
 - 纯 CLI，无 `.app`。菜单栏托盘应用只能在**登录时**启动（LaunchAgent），不能在开机时（LaunchDaemon 没有 GUI 会话）。
 - 内置 arm64 二进制由 CI 重建，经**可信发布（provenance）**发布到 npm。
 

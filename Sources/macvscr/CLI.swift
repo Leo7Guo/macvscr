@@ -29,6 +29,8 @@ public enum CLI {
         \(title) \(d("— macOS virtual display tray tool"))
 
         \(b("Usage:")) macvscr [options]
+                 macvscr display <status|off|on>
+          \(b("Built-in display:")) status, off, or on
           \(b("--width <px>"))            initial width (logical pixels)
           \(b("--height <px>"))           initial height (logical pixels) (mutually exclusive with --ratio)
           \(b("--ratio <W:H>"))           compute height from width + aspect (16:9, 21:9, …)

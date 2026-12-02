@@ -14,6 +14,7 @@ import AppKit
 final class TrayController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let display = VirtualDisplay()
+    private let builtInDisplay = BuiltInDisplayController()
 
     /// User-defined presets (~/.macvscr/presets.json). Single source of truth
     /// shared with the management window.
@@ -118,6 +119,27 @@ final class TrayController: NSObject {
         if hidpi {
             let dpi = menu.addItem(withTitle: "DPI", action: nil, keyEquivalent: "")
             dpi.submenu = dpiSubmenu()
+        }
+
+        menu.addItem(.separator())
+        let builtInStatus = try? builtInDisplay.status()
+        let builtInTitle: String
+        if let builtInStatus, builtInStatus.displayID != nil {
+            builtInTitle = "Built-in Display"
+        } else {
+            builtInTitle = "Built-in Display (Not Detected)"
+        }
+        let builtInItem = menu.addItem(
+            withTitle: builtInTitle,
+            action: #selector(toggleBuiltInDisplay),
+            keyEquivalent: "")
+        builtInItem.target = self
+        builtInItem.isEnabled = builtInStatus.map {
+            $0.displayID != nil && (!$0.isConnected || $0.canDisconnect)
+        } ?? false
+        builtInItem.state = (builtInStatus?.isConnected ?? false) ? .on : .off
+        if builtInStatus?.isConnected == true && builtInStatus?.canDisconnect == false {
+            builtInItem.toolTip = "Start macvscr's virtual display or connect another active display on this Mac before disconnecting the built-in display."
         }
 
         menu.addItem(.separator())
@@ -441,6 +463,23 @@ final class TrayController: NSObject {
     }
 
     @objc func toggleHiDPI() { hidpi.toggle(); apply() }
+
+    @objc private func toggleBuiltInDisplay() {
+        do {
+            let state = try builtInDisplay.status()
+            if state.isConnected {
+                try builtInDisplay.disconnect()
+            } else {
+                try builtInDisplay.reconnect()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not change the built-in display"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+        rebuildMenu()
+    }
 
     @objc func pickDpi(_ s: NSMenuItem) {
         guard let pct = s.representedObject as? Int else { return }
