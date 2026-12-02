@@ -1,6 +1,6 @@
 # macvscr
 
-A macOS menu-bar tool that creates **controllable virtual displays** — arbitrary resolution, HiDPI (Retina `@2x`), aspect ratio, and iMac presets. It unblocks HiDPI screen-sharing on headless Macs (e.g. a Mac mini with no monitor attached), where the session is otherwise locked to 1920×1080 non-HiDPI.
+A macOS menu-bar tool for **controllable virtual displays** and built-in display power control — arbitrary resolution, HiDPI (Retina `@2x`), aspect ratio, and iMac presets. It unblocks HiDPI screen-sharing on headless Macs (e.g. a Mac mini with no monitor attached), where the session is otherwise locked to 1920×1080 non-HiDPI.
 
 ![macvscr tray menu](https://raw.githubusercontent.com/Gaubee/macvscr/main/screenshot/menu.png)
 
@@ -62,7 +62,17 @@ The tray header shows both, so logical and physical are never confused.
 
 ## Menu bar
 
-Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **HiDPI / Retina @2x**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart.
+Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **HiDPI / Retina @2x**, **Built-in Display**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart. The built-in display item disconnects or reconnects the physical panel while leaving macvscr's virtual display active.
+
+### Built-in display
+
+```bash
+macvscr display status   # show the connection state and display ID
+macvscr display off      # disconnect the built-in display
+macvscr display on       # reconnect it
+```
+
+Disconnect is available only while another active display on the iMac remains. macvscr's virtual display qualifies, so a second physical monitor is not required for remote Screen Sharing. The remote client computer is not counted as a display connected to the iMac. The saved display ID is kept in `~/Library/Application Support/macvscr/built-in-display.json` so the `on` command can restore a disconnected panel after the CLI exits.
 
 ## Headless / Screen Sharing
 
@@ -83,5 +93,6 @@ system_profiler SPDisplaysDataType | grep -i virtual
 - The LaunchAgent runs the stable `~/.macvscr/macvscr` directly — no `npx`/network at login. The `macvscr` command (alias) still uses npx so you always get subcommands + the latest version.
 - The virtual display is owned by the process and is destroyed when `macvscr` quits.
 - Uses the macOS private `CGVirtualDisplay*` SPI (in the public CoreGraphics binary). SIP stays on; the app is non-sandboxed.
+- Disconnects the built-in display through CoreGraphics' session-scoped display configuration. Another active display on the host (for example, macvscr's virtual display) must remain available.
 - Logs: `/tmp/macvscr.out.log`, `/tmp/macvscr.err.log`.
 - MIT licensed. Source: <https://github.com/gaubee/macvscr>

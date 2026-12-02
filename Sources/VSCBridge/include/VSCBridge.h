@@ -33,6 +33,10 @@ void vsc_destroy(VSCDisplayRef ref);
 /// The CGDirectDisplayID of a live display, or 0 if invalid.
 uint32_t vsc_display_id(VSCDisplayRef ref);
 
+/// Enable or disable a physical display for the current user session.
+/// Returns a CoreGraphics CGError value.
+int32_t vsc_set_display_enabled(uint32_t displayID, bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

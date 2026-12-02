@@ -9,6 +9,11 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreFoundation/CoreFoundation.h>
 
+// Exported by CoreGraphics but omitted from the public SDK headers.
+extern "C" CGError CGSConfigureDisplayEnabled(CGDisplayConfigRef config,
+                                                CGDirectDisplayID display,
+                                                bool enabled);
+
 #pragma mark - Private class declarations
 
 @class CGVirtualDisplayDescriptor;
@@ -137,4 +142,20 @@ uint32_t vsc_display_id(VSCDisplayRef ref) {
     if (!box->bridged) return 0;
     CGVirtualDisplay *vd = (__bridge CGVirtualDisplay *)box->bridged;
     return vd.displayID;
+}
+
+int32_t vsc_set_display_enabled(uint32_t displayID, bool enabled) {
+    if (displayID == kCGNullDirectDisplay) return kCGErrorIllegalArgument;
+
+    CGDisplayConfigRef config = NULL;
+    CGError result = CGBeginDisplayConfiguration(&config);
+    if (result != kCGErrorSuccess) return (int32_t)result;
+
+    result = CGSConfigureDisplayEnabled(config, displayID, enabled);
+    if (result != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(config);
+        return (int32_t)result;
+    }
+
+    return (int32_t)CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
 }
