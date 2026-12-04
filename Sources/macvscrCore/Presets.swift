@@ -17,7 +17,9 @@ public struct Preset: Equatable {
     /// every row follows one rule; keys stay unchanged.
     /// Unified row format for every entry: "<label> • <W>x<H> @2X".
     /// Builtin labels are the reduced aspect ratio (16:10, 16:9, 43:18 …);
-    /// no marketing names (1080p / 4K / iMac / UW / Portrait).
+    /// no marketing names (1080p / 4K / iMac / UW / Portrait) — except the two
+    /// UW portrait families below, whose ratio labels would be unreadable
+    /// (426:509 / 5:4) and whose names are part of the user-facing contract.
     public var aspectLabel: String {
         if case .standard(let r) = Geometry.aspectFrom(width: logicalWidth, height: logicalHeight) {
             return r.label
@@ -29,7 +31,16 @@ public struct Preset: Equatable {
 
     /// Short display name used when the preset is migrated into the editable
     /// library. Every row is a favourite; there is no pinned/special entry.
-    public var name: String { key == "mb13" ? "MBP" : aspectLabel }
+    /// `mb13` and the two UW portrait families carry explicit names; all other
+    /// rows fall back to the reduced aspect ratio.
+    public var name: String {
+        switch key {
+        case "mb13":  return "MBP"
+        case "uw13":  return "1/3UW"
+        case "uw12":  return "1/2UW"
+        default:      return aspectLabel
+        }
+    }
 
     public var menuLabel: String {
         "\(name) • \(logicalWidth)x\(logicalHeight)\(hidpi ? " @2X" : "")"
@@ -51,6 +62,11 @@ public enum Presets {
         Preset(key: "sq1000",  physicalWidth: 2000, physicalHeight: 2000, hidpi: true,  tail: "· 1:1"),
         Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
         Preset(key: "uw2560",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
+        // UW portrait families sized for remote-desktop windows (Portrait 1/3
+        // and 1/2 of a 16:9 landscape). Logical @2x geometry:
+        //   1/3UW → 852×1018, 1/2UW → 960×768.
+        Preset(key: "uw13",    physicalWidth: 1704, physicalHeight: 2036, hidpi: true,  tail: ""),
+        Preset(key: "uw12",    physicalWidth: 1920, physicalHeight: 1536, hidpi: true,  tail: ""),
     ]
 
     /// Logical pixel widths offered in the "宽度" submenu.

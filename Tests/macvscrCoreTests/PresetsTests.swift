@@ -103,6 +103,26 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(oneX.menuLabel, "16:9 • 1920x1080")
     }
 
+    func testUWPortraitPresetsExistWithStableNames() {
+        guard let third = Presets.find(key: "uw13") else { return XCTFail("1/3UW preset missing") }
+        XCTAssertEqual(third.name, "1/3UW")
+        XCTAssertEqual(third.logicalWidth, 852)
+        XCTAssertEqual(third.logicalHeight, 1018)
+        XCTAssertEqual(third.physicalWidth, 1704)
+        XCTAssertEqual(third.physicalHeight, 2036)
+        XCTAssertTrue(third.hidpi)
+        XCTAssertEqual(third.menuLabel, "1/3UW • 852x1018 @2X")
+
+        guard let half = Presets.find(key: "uw12") else { return XCTFail("1/2UW preset missing") }
+        XCTAssertEqual(half.name, "1/2UW")
+        XCTAssertEqual(half.logicalWidth, 960)
+        XCTAssertEqual(half.logicalHeight, 768)
+        XCTAssertEqual(half.physicalWidth, 1920)
+        XCTAssertEqual(half.physicalHeight, 1536)
+        XCTAssertTrue(half.hidpi)
+        XCTAssertEqual(half.menuLabel, "1/2UW • 960x768 @2X")
+    }
+
     func testUW2560PresetExists() {
         XCTAssertNotNil(Presets.find(key: "uw2560"), "2560×1080 @2x preset missing")
     }

@@ -86,7 +86,7 @@ Everything you type and see is in **logical pixels**; HiDPI doubles the physical
 - `1200×960 @2x · 5:4`, `1000×1000 @2x · 1:1` → built-in presets (physical 2400×1920, 2000×2000)
 - `1280×800 @2x · 16:10` → 13-inch MacBook Retina spec (physical 2560×1600)
 - `2560×1080 @2x · 43:18` → ultrawide preset (physical 5120×2160)
-- `852×1018 @2x`, `960×764 @2x` → portrait sizes for UU / RustDesk-style remote windows
+- `1/3UW` = `852×1018 @2x`, `1/2UW` = `960×768 @2x` → built-in portrait presets sized for remote-desktop windows
 
 The tray header shows both the logical and the physical size, so they are never confused. A geometry whose physical size exceeds the GPU ceiling (4096×2304, e.g. Intel UHD 630) is rejected before any display transaction and the current screen is left untouched.
 
@@ -171,7 +171,7 @@ This line bundles the improvements developed in this repository over the 0.5.x b
 - **HiDPI fixes** — reliable `1x ↔ 2x` switching, mode-family rebuild on density change, tray labels that always match the effective density, unified uppercase `@2X` suffix.
 - **Startup 18 s → 4.58 s** by removing redundant display transactions during launch.
 - **Display policy** — EDID-based whitelist / mirror-only / blacklist roles for dummy plugs, with a **Displays** menu.
-- **Editable preset library** with UU / RustDesk portrait size families, full 简体中文 / English localisation and a language switch.
+- **Editable preset library** with built-in `1/3UW` / `1/2UW` portrait presets, full 简体中文 / English localisation and a language switch.
 - **Intel x86_64 support**, custom DPI (100–400%), refresh-rate control and a reproducible remote-desktop FPS benchmark.
 - Expanded unit tests (`swift test`) and investigation docs.
 - **Merged upstream v0.6.0** — built-in display power control (`macvscr display status\|off\|on` plus a tray item) and the matching CI smoke tests.
