@@ -114,7 +114,11 @@ final class BuiltInDisplayController {
 
     private func loadSavedDisplayID() -> CGDirectDisplayID? {
         guard let data = try? Data(contentsOf: stateURL),
-              let saved = try? JSONDecoder().decode(SavedDisplay.self, from: data) else {
+              let saved = try? JSONDecoder().decode(SavedDisplay.self, from: data),
+              // Only trust IDs CoreGraphics still recognises as built-in.
+              // A state file copied from another Mac must not enable the
+              // built-in controls on a machine that has no such panel.
+              CGDisplayIsBuiltin(saved.displayID) != 0 else {
             return nil
         }
         return saved.displayID
