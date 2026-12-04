@@ -46,7 +46,7 @@ macvscr display status | off | on
 
 ## 菜单栏
 
-点击显示器图标：**Presets ▸**（iMac 尺寸合并并带尾标）、**Width ▸ / Height ▸ / Aspect ▸**（各有 `Custom…` 输入对话框）、**HiDPI / Retina @2x**、**Built-in Display**、**Quit**。宽/高/比例联动（宽度为主轴）。切换即实时重建显示器，无需重启。内屏菜单项可以断开或重新连接实体屏幕，同时保留 macvscr 虚拟屏幕。
+点击显示器图标：**Presets ▸**（iMac 尺寸合并并带尾标）、**Width ▸ / Height ▸ / Aspect ▸**（各有 `Custom…` 输入对话框）、**HiDPI / Retina @2x**、**Built-in Display**、**Quit**。宽/高/比例联动（宽度为主轴）。切换即实时重建显示器，无需重启。内屏菜单项可以断开或重新连接实体屏幕，同时保留 macvscr 虚拟屏幕。在不带内置屏的 Mac（如 Mac mini）上，该项会禁用并显示 **Built-in Display (Not Detected)**。
 
 ### 内置显示器控制
 
@@ -56,7 +56,7 @@ macvscr display off      # 断开内置显示器
 macvscr display on       # 重新连接
 ```
 
-只有 iMac 本机还有另一个活动显示器时才能断开内屏。macvscr 创建的虚拟显示器就满足条件，因此远程屏幕共享时无需再接实体显示器。远程连接端电脑本身不算 iMac 的显示器。显示器 ID 会保存在 `~/Library/Application Support/macvscr/built-in-display.json`，CLI 退出后仍可用 `on` 恢复。此操作使用 macOS 当前用户会话的显示配置，实际行为取决于 Mac 机型和 macOS 版本。
+只有 iMac 本机还有另一个活动显示器时才能断开内屏。macvscr 创建的虚拟显示器就满足条件，因此远程屏幕共享时无需再接实体显示器。远程连接端电脑本身不算 iMac 的显示器。显示器 ID 会保存在 `~/Library/Application Support/macvscr/built-in-display.json`，CLI 退出后仍可用 `on` 恢复。内屏断开期间，菜单项保持可用以便重新点亮；如果整机没有内置屏，菜单项会禁用，`display status` 输出 `Built-in display not detected.`。此操作使用 macOS 当前用户会话的显示配置，实际行为取决于 Mac 机型和 macOS 版本。
 
 ## Headless / 屏幕共享
 

@@ -62,7 +62,7 @@ The tray header shows both, so logical and physical are never confused.
 
 ## Menu bar
 
-Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **HiDPI / Retina @2x**, **Built-in Display**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart. The built-in display item disconnects or reconnects the physical panel while leaving macvscr's virtual display active.
+Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **HiDPI / Retina @2x**, **Built-in Display**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart. The built-in display item disconnects or reconnects the physical panel while leaving macvscr's virtual display active. On a Mac without a built-in display (e.g. a Mac mini) the item is disabled and labelled **Built-in Display (Not Detected)**.
 
 ### Built-in display
 
@@ -72,7 +72,7 @@ macvscr display off      # disconnect the built-in display
 macvscr display on       # reconnect it
 ```
 
-Disconnect is available only while another active display on the iMac remains. macvscr's virtual display qualifies, so a second physical monitor is not required for remote Screen Sharing. The remote client computer is not counted as a display connected to the iMac. The saved display ID is kept in `~/Library/Application Support/macvscr/built-in-display.json` so the `on` command can restore a disconnected panel after the CLI exits.
+Disconnect is available only while another active display on the iMac remains. macvscr's virtual display qualifies, so a second physical monitor is not required for remote Screen Sharing. The remote client computer is not counted as a display connected to the iMac. The saved display ID is kept in `~/Library/Application Support/macvscr/built-in-display.json` so the `on` command can restore a disconnected panel after the CLI exits. While the panel is disconnected, the menu item stays enabled so it can be restored; if the Mac has no built-in display at all, the item is disabled and `display status` reports `Built-in display not detected.`
 
 ## Headless / Screen Sharing
 
