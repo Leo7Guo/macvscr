@@ -1,6 +1,6 @@
 {
   "name": "macvscr",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "macOS menu-bar tool for controllable virtual displays and built-in display power control — arbitrary resolution, HiDPI, aspect ratio, and iMac presets.",
   "scripts": {
     "build:swift": "swift build -c release --arch arm64 --package-path ..",
