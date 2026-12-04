@@ -5,7 +5,7 @@ final class PresetEditorModelTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    /// A 3440×1440 @2x (21:9) preset — the project's default config.
+    /// A 3440×1440 @2x (21:9) preset — a wide, high-load geometry.
     private func defaultPreset() -> CustomPreset {
         CustomPreset(name: "UW", logicalWidth: 3440, logicalHeight: 1440, hidpi: true)
     }

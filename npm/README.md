@@ -1,153 +1,214 @@
 # macvscr
 
-A macOS menu-bar tool that creates **controllable virtual displays** — arbitrary resolution, HiDPI (Retina `@2x`), aspect ratio, and iMac presets. It unblocks HiDPI screen-sharing on headless Macs (e.g. a Mac mini with no monitor attached), where the session is otherwise locked to 1920×1080 non-HiDPI.
+**v0.7.0** · macOS 13+ · Apple Silicon (arm64) / Intel (x86_64) · MIT
 
-[简体中文](README.zh-CN.md) · npm: **[macvscr](https://www.npmjs.com/package/macvscr)** · command: `macvscr`
+**English** · [简体中文](README.zh-CN.md) · [npm package](https://www.npmjs.com/package/macvscr) · [upstream: Gaubee/macvscr](https://github.com/Gaubee/macvscr)
 
-![macvscr tray menu — logical resolution with the HiDPI physical size in parentheses](https://raw.githubusercontent.com/Gaubee/macvscr/main/screenshot/menu.png)
+A macOS menu-bar tool that creates **one controllable virtual display** — arbitrary logical resolution, HiDPI / Retina `@2x` (or `@1x`), DPI scaling, aspect ratio and refresh rate. It unblocks HiDPI screen sharing on headless Macs (for example a Mac mini with no monitor attached), where the remote session is otherwise stuck at 1920×1080 without Retina.
+
+![macvscr tray menu — logical resolution with the physical pixel size below it](https://raw.githubusercontent.com/Gaubee/macvscr/main/screenshot/menu.png)
+
+> This repository maintains the **0.7.0** line of macvscr, forked from [Gaubee/macvscr](https://github.com/Gaubee/macvscr). Thanks to the upstream author and contributors.
+
+## Highlights
+
+- **One virtual display, switched in place.** Resolution changes reuse the existing `CGVirtualDisplay` whenever the geometry fits, so the remote-capture target is never torn down. Leftover ("ghost") displays from a crashed process are adopted instead of duplicated.
+- **Reliable HiDPI.** The bridge explicitly selects the mode where physical = logical × 2 (or the configured 100–400% DPI), and rebuilds the mode family when density changes — switching `1x → 2x` now works.
+- **Crash / restart safe.** Single-instance lock, a policy watchdog, startup recovery with a 1x emergency fallback, and a physical-pixel ceiling (4096×2304) that rejects descriptors that would crash WindowServer.
+- **Headless mode.** Promote the virtual display to main and disable other displays for the current login session; per-display whitelist / mirror-only / blacklist roles are persisted by EDID fingerprint.
+- **Live controls.** Editable preset library, custom width / height / aspect / DPI, 30/60/120 Hz refresh rate, launch-at-login switch, and a fully localised (简体中文 / English / follow system) tray menu.
+- **Tuned for remote desktop.** Practical 30 Hz and `@1x` guidance backed by reproducible benchmarks.
 
 ## Install
 
 ```bash
-npx -y macvscr@latest setup     # zero-install: stable binary + shell alias + login LaunchAgent
+npx -y macvscr@latest setup       # zero-install: stable binary + shell alias + login LaunchAgent
 # or
 npm install -g macvscr && macvscr setup
 ```
 
-Requires macOS 13+ on Apple Silicon (arm64) or Intel (x86_64).
+To build this fork's 0.7.0 line from source instead:
 
-## Three ways to run (progressive)
+```bash
+git clone https://github.com/Leo7Guo/macvscr.git
+cd macvscr
+swift build -c release
+.build/release/macvscr --help
+```
+
+`macvscr setup` installs a user LaunchAgent, copies a stable `~/.macvscr/macvscr.app` bundle (so Finder / Force Quit show the app icon) and adds a shell alias if needed. Requires macOS 13+ on arm64 or x86_64. SIP stays enabled; no kernel extension and no `dlopen`.
+
+> If you publish this fork to npm, change the install command above to your own package/tag. A `v*` tag triggers `.github/workflows/release.yml`, but npm trusted publishing must be configured for your own repository first.
+
+## Three ways to run
 
 | Mode | Command | Behavior | Stop |
 |---|---|---|---|
-| ① Foreground | `macvscr` *(default)* or `macvscr run` | occupies the terminal, prints guidance; **Ctrl+C** to quit | Ctrl+C |
-| ② Background | `macvscr run -d` | detached; the terminal returns immediately | `macvscr stop` |
-| ③ Login service | `macvscr setup` | LaunchAgent — runs at login, restarts on crash | `macvscr stop` / `macvscr uninstall` |
+| ① Foreground | `macvscr` *(default)* or `macvscr run` | occupies the terminal, prints guidance | Ctrl+C |
+| ② Background | `macvscr run -d` | detached, terminal returns immediately | `macvscr stop` |
+| ③ Login service | `macvscr setup` | LaunchAgent — starts at login, restarts on crash | `macvscr stop` / `macvscr uninstall` |
 
 ```bash
-macvscr                                  # foreground, default 3440×1440 @2x
-macvscr --auto                           # adapt: main display physical pixels / 2, @2x
+macvscr                                  # foreground, default 1280×800 @2x (or last-used config)
+macvscr --auto                           # derive from the main physical display, @2x
 macvscr --width 2560 --ratio 16:9 --hidpi
 macvscr --width 899 --height 1096 --no-hidpi   # low-GPU mode for remote desktop
 macvscr run -d --width 2560 --ratio 16:9
-macvscr setup --auto                     # login agent + adaptive (5120×2880 → 2560×1440 @2x)
-macvscr setup --width 2560 --ratio 16:9
-macvscr status | stop | start | restart | uninstall
+macvscr setup --auto                     # login agent + adaptive geometry
+macvscr status | start | stop | restart | uninstall
 ```
 
-`--auto` reads the main display's physical pixels and halves them for a Retina
-logical workspace: `5120×2880 → 2560×1440 @2x`. On a headless Mac (only a small
-framebuffer, no real panel) it falls back to the 5K-equivalent `2560×1440 @2x`.
-Explicit `--width / --height / --ratio / --hidpi` override the derived values.
-Flags pass through identically for `run` / `setup`; `stop` exits as before.
+Flags are passed straight through to the Swift binary by the npm wrapper, identically for `run` and `setup`. Unspecified options fall back to `~/.macvscr/config.json`, then to the built-in default `1280×800 @2x`.
+
+### CLI options
+
+| Flag | Meaning |
+|---|---|
+| `--width <px>` / `--height <px>` | logical size; mutually exclusive with `--ratio` for height |
+| `--ratio <W:H>` | compute height from width (16:9, 21:9, …) |
+| `--auto` | logical = main display's physical pixels ÷ 2, HiDPI on; falls back to 5120×2880 physical → `2560×1440 @2x` on a headless Mac |
+| `--hidpi` / `--no-hidpi` | Retina `@2x` on / off |
+| `--refresh <Hz>` | refresh rate (default 60) |
+| `--dpi <percent>` | HiDPI backing scale, 100–400 (default 200) |
+| `--headless` / `--no-headless` | make the virtual display main and disable others |
+| `--name <name>` | display name prefix |
+| `-h`, `--help` | show help |
 
 ## Resolution model
 
-Everything you type and see is in **logical pixels**; HiDPI (`@2x`) doubles the physical surface.
+Everything you type and see is in **logical pixels**; HiDPI doubles the physical surface.
 
 - `2560×1440 @2x` → logical workspace 2560×1440, physical 5120×2880 (the Retina way macOS describes a 5K iMac)
 - `1920×1080` (HiDPI off) → logical = physical = 1920×1080
-- `1200×960 @2x · 5:4`, `1000×1000 @2x · 1:1` → built-in presets in **Presets ▸** and **Width ▸** (physical 2400×1920 and 2000×2000)
-- `1280×800 @2x · 13" MacBook` → native 13-inch MacBook Retina spec (physical 2560×1600, 16:10)
-- `899×1096 @2x · Portrait` → portrait preset (physical 1798×2192, custom aspect)
-- `2560×1080 @2x · UW` → ultrawide preset (physical 5120×2160, ~21:9)
+- `1200×960 @2x · 5:4`, `1000×1000 @2x · 1:1` → built-in presets (physical 2400×1920, 2000×2000)
+- `1280×800 @2x · 16:10` → 13-inch MacBook Retina spec (physical 2560×1600)
+- `2560×1080 @2x · 43:18` → ultrawide preset (physical 5120×2160)
+- `852×1018 @2x`, `960×764 @2x` → portrait sizes for UU / RustDesk-style remote windows
 
-The tray header shows both, so logical and physical are never confused.
+The tray header shows both the logical and the physical size, so they are never confused. A geometry whose physical size exceeds the GPU ceiling (4096×2304, e.g. Intel UHD 630) is rejected before any display transaction and the current screen is left untouched.
 
 ## Menu bar
 
-Click the display icon: **Presets ▸** (iMac sizes folded in with tails), **Width ▸ / Height ▸ / Aspect ▸** (each with a `Custom…` input dialog), **DPI ▸**, **Config ▸**, **Quit**. Width, height, and ratio are linked (width is the master axis). Switching rebuilds the display live — no restart.
+Click the display icon to reach:
 
-**Config ▸** holds the **HiDPI**, **Headless** and **Launch at Login** switches together as checkboxes. They are real controls inside the menu, so the menu stays open after each click — tick or untick any of them in any order without the menu dismissing. Its **Refresh rate ▸** submenu (30/60/120 Hz) is also persisted to `config.json`. Over remote desktop software, a HiDPI dummy at 60 Hz can feel laggy because capture + software encoding is expensive — try **30 Hz** first: it halves the encode load with minimal visual difference for a remote session.
-
-If it is still laggy, **turn off HiDPI**. This keeps the logical geometry (workspace size and text/icon sizes) exactly the same but drops the physical backing store to 1× — e.g. `899×1096 @2x` (3.94 MP) becomes `899×1096 @1x` (0.99 MP), a 75% cut in pixels the GPU must compose and the remote tool must encode. At a small remote window there is no visible Retina benefit to give up. Keep HiDPI on only when the remote window is shown near full screen.
-
-**Launch at Login** is a checkbox that installs/removes a user LaunchAgent
-(`~/Library/LaunchAgents/npm.macvscr.plist`) pointing at the stable
-`~/.macvscr/macvscr.app`. It takes effect at your **next login** and doesn't
-touch the currently running instance. It writes no resolution flags — the app
-restores your last config (resolution, HiDPI, DPI, headless) from `config.json`.
-This is equivalent to `macvscr setup`'s login service; the menu switch and the
-CLI share one label and one state.
-
-## Config files
-
-All settings live under `~/.macvscr/` in your home directory:
-
-| File | Contents |
+| Item | What it does |
 |---|---|
-| `~/.macvscr/config.json` | Last applied resolution / HiDPI / DPI / name / headless flag (restored on next launch). CLI flags override and persist. |
-| `~/.macvscr/presets.json` | Custom presets you add via **Manage Custom Presets…**. |
+| **Resolution** | Editable preset library. Pick a favourite, **Add Preset…** / **Manage Presets…** to rename, edit, delete or drag-reorder; all entries persist to `presets.json`. |
+| **Width / Height / Aspect** | Quick-pick lists plus **Custom…** dialogs. Width, height and ratio stay linked (width is the master axis). |
+| **DPI** | 100–400% backing scale, only shown while HiDPI is on. |
+| **Config** | HiDPI, Headless and Launch at Login checkboxes; **Refresh rate ▸** (30/60/120 Hz); **Displays ▸** (per-screen roles, **Restore All to Auto**); **Language ▸** (Follow System / 简体中文 / English). |
+| **Quit** | Removes the virtual display and exits. |
 
-Full teardown: `macvscr uninstall` (removes the LaunchAgent, `~/.macvscr/`, and the shell alias).
+HiDPI and Headless toggles close the menu after applying; the Launch at Login switch keeps the menu open for repeated changes. Every switch rebuilds the display live — no restart.
+
+**Launch at Login** installs/removes `~/Library/LaunchAgents/npm.macvscr.plist`, pointing at the stable `~/.macvscr/macvscr.app`. It takes effect at your **next login** and does not touch the running instance. The plist carries no resolution flags: the app restores the last config from `config.json`. It is equivalent to `macvscr setup` — menu and CLI share one label and one state.
+
+## Remote desktop performance
+
+A HiDPI dummy at 60 Hz can feel laggy over screen sharing because capture + software encoding is expensive.
+
+1. Try **Config ▸ Refresh rate ▸ 30 Hz** first: it halves the encode load with little visible difference in a remote window.
+2. If it is still laggy, **turn off HiDPI**. Logical geometry (workspace, text and icon sizes) stays exactly the same while the physical backing store drops to 1× — `899×1096 @2x` (3.94 MP) becomes `899×1096 @1x` (0.99 MP), a 75% cut in pixels the GPU composes and the remote tool encodes. Keep HiDPI on only when the remote window is near full screen.
+
+Measured on an Intel Mac over RustDesk: switching the same `852×1018` display from `@2x` to `@1x` cut encoder CPU from ~80% to ~25%. A repeatable benchmark is in [`Tests/FPS_BENCHMARK.md`](Tests/FPS_BENCHMARK.md); the full investigation is in [`docs/2026-11-29-fps-analysis.md`](docs/2026-11-29-fps-analysis.md).
 
 ## Headless / Screen Sharing
 
-1. On the headless Mac, run `macvscr setup` and pick a preset from the menu bar.
-2. From another Mac, connect via Screen Sharing → **View** menu → select the dummy.
+1. On the headless Mac, run `macvscr setup` and pick a resolution from the menu bar.
+2. From another Mac, connect via Screen Sharing → **View** menu → select the dummy display.
 3. The remote session renders at the chosen geometry with Retina.
 
-### Headless mode (main + disable others)
+For a true headless server, tick **Headless (main + disable others)** in **Config ▸** (or pass `--headless`). The virtual display becomes the **main display** (menu bar moves to it) and other displays are disabled so only the dummy remains. Untick it or use `--no-headless` to restore all displays.
 
-For a true headless server, tick **Headless (main + disable others)** in the menu
-bar (or pass `--headless`). This makes the virtual display the **main display**
-(menu bar moves to it) and **disables every other display** so only the dummy
-remains. Quick reference:
+How it works: the virtual display is promoted with the public `CGConfigureDisplayOrigin` API; other displays are turned off with the private `CGSConfigureDisplayEnabled` / `SLSConfigureDisplayEnabled` call (resolved at runtime via `dlsym` — the same API BetterDisplay uses). Changes are committed **for the session only**, so logout or reboot always restores physical displays. Safety guards: the virtual display is never disabled, and nothing is turned off when it is the only active screen. If the private API is unavailable, the switch is disabled with an explanation and the app keeps running in normal mode.
 
-- Menu: **Headless (main + disable others)** checkbox — state is persisted in `config.json`.
-- CLI: `macvscr setup --headless` / `macvscr --headless --width 2560 --ratio 16:9`.
-- Turn it off by unticking the box or `--no-headless`; all disabled displays are restored.
+**Config ▸ Displays ▸** assigns each physical display a role by its EDID fingerprint (vendor / model / serial, stable across reboots):
 
-How it works: the virtual display is promoted to main with the public
-`CGConfigureDisplayOrigin` API; other displays are turned off with the private
-`CGSConfigureDisplayEnabled` / `SLSConfigureDisplayEnabled` call (resolved at
-runtime via `dlsym` — the same API BetterDisplay uses). Changes are committed
-**for the session only**, so logging out or rebooting always restores your
-physical displays. Safety guards: the virtual display is never disabled, and if
-it is the only active display nothing is turned off. If the private API is
-unavailable on your macOS build, the menu item is disabled with an explanation
-and the app keeps running in normal mode.
+| Role | Behavior |
+|---|---|
+| **Whitelist · normal** | Genuine extended desktop; may take main. Default for unrecognised panels. |
+| **Blacklist · mirror only** | Mirrors the virtual display (typical HDMI/DP dummy plug, auto-detected for known emulator chips); never main. |
+| **Blacklist · disabled** | Kept off while headless is active. |
+
+Overrides live in `~/.macvscr/display-policy.json`; **Restore All to Auto** clears them.
+
+## Config files
+
+All state lives in your home directory:
+
+| Path | Contents |
+|---|---|
+| `~/.macvscr/config.json` | Last effective resolution / HiDPI / DPI / refresh / name / headless flag. CLI flags override and persist. |
+| `~/.macvscr/presets.json` | Editable preset library (built-ins are seeded once, then fully user-managed). |
+| `~/.macvscr/display-policy.json` | Per-display whitelist / mirror / blacklist overrides. |
+| `~/.macvscr/instance.lock` | Single-instance lock; released automatically on exit. |
+| `~/.macvscr/macvscr.app` | Stable `.app` bundle installed by `setup` / Launch at Login. |
+| `~/Library/LaunchAgents/npm.macvscr.plist` | User login agent. |
+
+Full teardown: `macvscr uninstall` (removes the LaunchAgent, `~/.macvscr/` and the shell alias).
+
+## What's new in 0.7.0
+
+This line bundles the improvements developed in this repository over the 0.5.x baseline:
+
+- **Single virtual display, in-place switching** — reuse the existing descriptor, adopt leftover ghost displays, and avoid the WindowServer crash / crash-loop path when changing resolutions ([handoff notes](docs/2026-11-29-windowserver-crash-fix-handoff.md)).
+- **Restart & crash recovery** — instance lock, policy watchdog, first-mirror retry, startup 1x emergency fallback, and a GPU-limit guard.
+- **HiDPI fixes** — reliable `1x ↔ 2x` switching, mode-family rebuild on density change, tray labels that always match the effective density, unified uppercase `@2X` suffix.
+- **Startup 18 s → 4.58 s** by removing redundant display transactions during launch.
+- **Display policy** — EDID-based whitelist / mirror-only / blacklist roles for dummy plugs, with a **Displays** menu.
+- **Editable preset library** with UU / RustDesk portrait size families, full 简体中文 / English localisation and a language switch.
+- **Intel x86_64 support**, custom DPI (100–400%), refresh-rate control and a reproducible remote-desktop FPS benchmark.
+- Expanded unit tests (`swift test`) and investigation docs.
 
 ## How it works
 
-- **Swift** (SPM, AppKit). Virtual displays use the private `CGVirtualDisplay*` ObjC classes, which live in the **public CoreGraphics binary** — no `dlopen`, **SIP stays on**. The ObjC declarations sit in a small `VSCBridge` target exposing a plain-C API to Swift.
-- **HiDPI**: after `applySettings`, macOS does not reliably auto-select the 2x mode (it often lands on 1x, making text/icons half-size). The bridge actively finds and switches to the mode where physical = logical × 2, guaranteeing `backing scale = 2.0`.
-- Pure CLI; no `.app`. A menu-bar tray app can only start at **login** (LaunchAgent), not boot (LaunchDaemon has no GUI session).
-- Bundled arm64 + x86_64 binaries are rebuilt by CI and published to npm via **trusted publishing** (provenance).
+- **Swift** (SwiftPM, AppKit) plus a small `VSCBridge` ObjC++ target. Virtual displays use the private `CGVirtualDisplay*` classes that live in the **public CoreGraphics binary** — no `dlopen`, SIP stays on. The bridge exposes a plain-C API to Swift.
+- **HiDPI**: after `applySettings`, macOS does not reliably auto-select the 2x mode (it often lands on 1x, making text half-size). The bridge actively finds and switches to the target mode and validates the mode actually scanning out.
+- **One process, one display**: `instance.lock` prevents a second instance from competing for the virtual display slot; SIGTERM/SIGINT destroy the display cleanly on the way out.
+- **CLI + menu-bar `.app`**: the shipped binary is a menu-bar-only agent (`LSUIElement`). A tray app needs the user's GUI session, so it starts at **login** (LaunchAgent), never at boot (LaunchDaemon has no WindowServer session).
+- **CI**: `.github/workflows/ci.yml` builds arm64 on macOS 26 and smoke-tests `--help`; `release.yml` builds both architectures on a `v*` tag and publishes to npm with trusted publishing (provenance).
 
-## Build
+## Build & test
 
 ```bash
-swift build -c release                # host architecture (arm64 or x86_64)
+swift build -c release                # host architecture
 swift build -c release --arch arm64   # cross-compile for Apple Silicon
+swift build -c release --arch x86_64  # cross-compile for Intel
+swift test                           # unit tests for macvscrCore
 .build/release/macvscr --help
 
 # If SwiftPM reports sandbox_apply: Operation not permitted, add --disable-sandbox.
-
-# Use the local binary through the npm command wrapper:
-cd npm && node bin/macvscr.js --help
+bash scripts/make_app.sh             # package dist/macvscr.app with the custom icon
+cd npm && node bin/macvscr.js --help # local binary through the npm wrapper
 ```
 
-## Publish (CI)
-
-Tagging `v*` triggers `.github/workflows/release.yml` (macos-26 runner → build both architectures → `npm publish --provenance`). Manual:
+Manual npm release (with your own trusted-publisher configuration):
 
 ```bash
 swift build -c release --arch arm64
 cp .build/release/macvscr npm/binaries/macvscr-darwin-arm64
 swift build -c release --arch x86_64
 cp .build/release/macvscr npm/binaries/macvscr-darwin-x64
-cd npm && npm publish
+cd npm && npm publish --provenance
 ```
 
 ## Layout
 
 ```
 Sources/
-  VSCBridge/         ObjC++ shim: declares CGVirtualDisplay*, exposes vsc_create/destroy/display_id
-  macvscr/           Swift: TrayController, VirtualDisplay, Presets, Geometry, CLI, main
-.github/workflows/   ci.yml (build check), release.yml (tag → npm trusted publish)
-npm/                 publishable npm package (package.json, bin/macvscr.js, binaries/, README, LICENSE)
+  VSCBridge/         ObjC++ shim: CGVirtualDisplay* declarations, plain-C API
+  macvscr/           AppKit app: TrayController, VirtualDisplay, menus, CLI, main
+  macvscrCore/       Pure logic: config, geometry, presets, policy, recovery, L10n
+Tests/
+  macvscrCoreTests/  XCTest cases (swift test)
+  FPS_BENCHMARK.md   reproducible remote-desktop encode-load benchmark
+  measure_fps.sh     benchmark driver (CPU samples, encode-fail counters)
+  load_window.swift  synthetic constant-motion window for the benchmark
+docs/                investigations / handoff notes (FPS, WindowServer crash fix)
+.github/workflows/   ci.yml (build check), release.yml (tag → npm publish)
+npm/                 publishable npm package (package.json, bin/macvscr.js, README, LICENSE)
+scripts/             make_app.sh, app-icon generator
+screenshot/          tray-menu screenshot
 ```
 
 ## Verify
@@ -156,4 +217,6 @@ npm/                 publishable npm package (package.json, bin/macvscr.js, bina
 system_profiler SPDisplaysDataType | grep -i virtual
 ```
 
-MIT licensed.
+## Credits & License
+
+Forked from [Gaubee/macvscr](https://github.com/Gaubee/macvscr) by its author; built on the public CoreGraphics virtual-display API. MIT licensed — see [`npm/LICENSE`](npm/LICENSE).

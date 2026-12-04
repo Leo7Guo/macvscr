@@ -53,7 +53,7 @@ public enum CLI {
         \(d("--height / --ratio / --hidpi override the derived values."))
         \(d("On a headless Mac with no real panel, --auto falls back to 5120×2880."))
         \(d("Unspecified options fall back to the last-used setting or the"))
-        \(d("built-in default (3440×1440 @2x). After launch, switch resolution /"))
+        \(d("built-in default (1280×800 @2x). After launch, switch resolution /"))
         \(d("ratio / HiDPI live from the menu bar."))
         """
     }
