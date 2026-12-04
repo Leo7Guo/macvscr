@@ -1,6 +1,20 @@
 import macvscrCore
 import AppKit
 import CoreGraphics
+import Darwin
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+// `macvscr display <status|off|on>` is a non-GUI command. Handle it before the
+// instance lock so it works while the menu-bar app is already running.
+if arguments.first == "display" {
+    exit(BuiltInDisplayCommand.run(Array(arguments.dropFirst())))
+}
+// Help must still work while another instance owns the tray: handle it before
+// the instance lock, otherwise `--help` exits with "already running".
+if arguments.contains("-h") || arguments.contains("--help") {
+    print(CLI.usage)
+    exit(0)
+}
 
 // Single-instance guard: a second process would compete for the one virtual
 // display slot and tear down the first one's mirror/capture target.
@@ -15,7 +29,7 @@ guard instanceLockFD != nil else {
 }
 
 // Parse CLI args (all pixel values are LOGICAL).
-let cli = CLI.parse(Array(CommandLine.arguments.dropFirst()))
+let cli = CLI.parse(arguments)
 
 // Resolve the initial config: --auto (derived from the main display) takes
 // precedence, then persisted (last run), then the built-in default. Any
