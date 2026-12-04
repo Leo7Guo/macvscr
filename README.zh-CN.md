@@ -17,6 +17,7 @@
 - **崩溃 / 重启安全**：单实例锁、策略看门狗、启动时的 1x 应急回退、以及 4096×2304 物理像素上限校验，避免让 WindowServer 崩溃的描述符进入显示事务。
 - **Headless 模式**：把虚拟屏设为主屏并关闭其它显示器，仅对本次登录会话生效；还可以按 EDID 指纹为每块物理屏设置白名单 / 仅镜像 / 黑名单角色。
 - **实时可控**：可编辑的预设库、自定义宽 / 高 / 比例 / DPI、30/60/120 Hz 刷新率、登录自启开关，以及完整本地化（跟随系统 / 简体中文 / English）的托盘菜单。
+- **内建显示器控制**：从托盘菜单或 `macvscr display off|on` 断开 / 重新连接 iMac 内屏，虚拟屏保持会话不断（合并自上游 v0.6.0）。
 - **针对远程桌面调优**：给出 30 Hz 与 `@1x` 的实用建议，并附可复现的实测基准。
 
 ## 安装
@@ -56,6 +57,7 @@ macvscr --width 899 --height 1096 --no-hidpi   # 远程场景的低 GPU 负载�
 macvscr run -d --width 2560 --ratio 16:9
 macvscr setup --auto                     # 登录自启 + 自适应尺寸
 macvscr status | start | stop | restart | uninstall
+macvscr display status | off | on          # 内建显示器控制
 ```
 
 npm 包装脚本会把参数原样透传给 Swift 二进制，`run` 与 `setup` 完全一致。未指定的参数依次回退到 `~/.macvscr/config.json`、内置默认值 `1280×800 @2x`。
@@ -72,6 +74,7 @@ npm 包装脚本会把参数原样透传给 Swift 二进制，`run` 与 `setup` 
 | `--dpi <percent>` | HiDPI 缩放倍率，100–400，默认 200 |
 | `--headless` / `--no-headless` | 虚拟屏设为主屏并关闭其它屏 |
 | `--name <name>` | 显示器名称前缀 |
+| `display <status\|off\|on>` | 非 GUI 子命令：查看 / 断开 / 重新连接内建显示器 |
 | `-h`、`--help` | 显示帮助 |
 
 ## 分辨率模型
@@ -97,11 +100,22 @@ npm 包装脚本会把参数原样透传给 Swift 二进制，`run` 与 `setup` 
 | **宽度 / 高度 / 宽高比** | 快捷列表 + **Custom…** 输入框；宽、高、比例联动（宽度为主轴）。 |
 | **缩放（DPI）** | 100–400% 缩放，仅在 HiDPI 开启时出现。 |
 | **配置（Config）** | HiDPI、Headless、登录时启动三个复选框；**刷新率 ▸**（30/60/120 Hz）；**显示器黑白名单 ▸**（逐屏角色、全部恢复为自动）；**语言 ▸**（跟随系统 / 简体中文 / English）。 |
+| **内建显示器（Built-in Display）** | 断开 / 重新连接本机内屏；没有内屏的机型会置灰并标注「未检测到」。 |
 | **退出（Quit）** | 移除虚拟显示器并退出。 |
 
 HiDPI 与 Headless 切换后菜单会关闭，登录时启动开关则保持菜单打开，方便连续勾选。所有开关都是实时生效，无需重启。
 
 **登录时启动**用于安装 / 移除 `~/Library/LaunchAgents/npm.macvscr.plist`，指向稳定的 `~/.macvscr/macvscr.app`。它在**下次登录**时生效，不影响当前运行的实例。plist 里不写任何分辨率参数，应用启动时会从 `config.json` 恢复上次配置；这与 `macvscr setup` 安装的登录服务等价，菜单开关与命令行共用一个 label 和同一份状态。
+
+### 内建显示器控制（合并自上游 v0.6.0）
+
+```bash
+macvscr display status   # 查看连接状态和显示器 ID
+macvscr display off      # 断开内建显示器
+macvscr display on       # 重新连接
+```
+
+托盘菜单里的 **内建显示器** 项作用相同。只有本机还留有另一块活动显示器时才允许断开——macvscr 的虚拟显示器就满足条件，因此远程屏幕共享时不必再接实体显示器。显示器 ID 会保存在 `~/Library/Application Support/macvscr/built-in-display.json`，CLI 退出后仍可用 `on` 恢复。内屏断开期间菜单项保持可用以便重新点亮；没有内屏的 Mac（如 Mac mini）会置灰为 **内建显示器（未检测到）**，`display status` 输出 `Built-in display not detected.`。该操作使用当前用户会话的显示配置，实际行为取决于 Mac 机型与 macOS 版本。
 
 ## 远程桌面性能
 
@@ -144,6 +158,7 @@ HiDPI 虚拟屏在 60 Hz 下，屏幕捕获 + 软件编码开销很大，远程�
 | `~/.macvscr/instance.lock` | 单实例锁，进程退出时自动释放。 |
 | `~/.macvscr/macvscr.app` | `setup` / 登录自启安装的稳定 `.app` 包。 |
 | `~/Library/LaunchAgents/npm.macvscr.plist` | 用户级登录自启服务。 |
+| `~/Library/Application Support/macvscr/built-in-display.json` | 保存的内建显示器 ID，供 `macvscr display on` 重新连接。 |
 
 完全卸载：`macvscr uninstall`（删除 LaunchAgent、`~/.macvscr/` 与 shell alias）。
 
@@ -159,6 +174,7 @@ HiDPI 虚拟屏在 60 Hz 下，屏幕捕获 + 软件编码开销很大，远程�
 - **可编辑预设库**：加入 UU / RustDesk 竖屏尺寸族，完整简体中文 / English 本地化与语言切换。
 - **Intel x86_64 支持**、自定义 DPI（100–400%）、刷新率控制，以及可复现的远程桌面帧率基准。
 - 补齐单元测试（`swift test`）与调查文档。
+- **合并上游 v0.6.0**：内建显示器通断控制（`macvscr display status\|off\|on` + 托盘菜单项），以及配套的 CI 冒烟测试。
 
 ## 原理
 

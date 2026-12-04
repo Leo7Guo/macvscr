@@ -17,6 +17,7 @@ A macOS menu-bar tool that creates **one controllable virtual display** — arbi
 - **Crash / restart safe.** Single-instance lock, a policy watchdog, startup recovery with a 1x emergency fallback, and a physical-pixel ceiling (4096×2304) that rejects descriptors that would crash WindowServer.
 - **Headless mode.** Promote the virtual display to main and disable other displays for the current login session; per-display whitelist / mirror-only / blacklist roles are persisted by EDID fingerprint.
 - **Live controls.** Editable preset library, custom width / height / aspect / DPI, 30/60/120 Hz refresh rate, launch-at-login switch, and a fully localised (简体中文 / English / follow system) tray menu.
+- **Built-in display control.** Disconnect / reconnect an iMac's internal panel from the tray menu or `macvscr display off|on`, while the virtual display keeps the session alive (from upstream v0.6.0).
 - **Tuned for remote desktop.** Practical 30 Hz and `@1x` guidance backed by reproducible benchmarks.
 
 ## Install
@@ -56,6 +57,7 @@ macvscr --width 899 --height 1096 --no-hidpi   # low-GPU mode for remote desktop
 macvscr run -d --width 2560 --ratio 16:9
 macvscr setup --auto                     # login agent + adaptive geometry
 macvscr status | start | stop | restart | uninstall
+macvscr display status | off | on          # built-in display control
 ```
 
 Flags are passed straight through to the Swift binary by the npm wrapper, identically for `run` and `setup`. Unspecified options fall back to `~/.macvscr/config.json`, then to the built-in default `1280×800 @2x`.
@@ -72,6 +74,7 @@ Flags are passed straight through to the Swift binary by the npm wrapper, identi
 | `--dpi <percent>` | HiDPI backing scale, 100–400 (default 200) |
 | `--headless` / `--no-headless` | make the virtual display main and disable others |
 | `--name <name>` | display name prefix |
+| `display <status\|off\|on>` | non-GUI command: inspect, disconnect or reconnect the built-in display |
 | `-h`, `--help` | show help |
 
 ## Resolution model
@@ -97,11 +100,22 @@ Click the display icon to reach:
 | **Width / Height / Aspect** | Quick-pick lists plus **Custom…** dialogs. Width, height and ratio stay linked (width is the master axis). |
 | **DPI** | 100–400% backing scale, only shown while HiDPI is on. |
 | **Config** | HiDPI, Headless and Launch at Login checkboxes; **Refresh rate ▸** (30/60/120 Hz); **Displays ▸** (per-screen roles, **Restore All to Auto**); **Language ▸** (Follow System / 简体中文 / English). |
+| **Built-in Display** | Disconnect / reconnect the Mac's internal panel. Disabled and marked *Not Detected* on Macs without one. |
 | **Quit** | Removes the virtual display and exits. |
 
 HiDPI and Headless toggles close the menu after applying; the Launch at Login switch keeps the menu open for repeated changes. Every switch rebuilds the display live — no restart.
 
 **Launch at Login** installs/removes `~/Library/LaunchAgents/npm.macvscr.plist`, pointing at the stable `~/.macvscr/macvscr.app`. It takes effect at your **next login** and does not touch the running instance. The plist carries no resolution flags: the app restores the last config from `config.json`. It is equivalent to `macvscr setup` — menu and CLI share one label and one state.
+
+### Built-in display control (upstream v0.6.0)
+
+```bash
+macvscr display status   # connection state and display ID
+macvscr display off      # disconnect the built-in panel
+macvscr display on       # reconnect it
+```
+
+The **Built-in Display** tray item does the same thing. Disconnect is allowed only while another active display remains — macvscr's virtual display counts, so no second physical monitor is needed for Screen Sharing. The display ID is saved in `~/Library/Application Support/macvscr/built-in-display.json`, so `on` can restore a disconnected panel after the CLI exits. While the panel is disconnected the item stays enabled for reconnect; on a Mac with no internal panel (e.g. a Mac mini) it is disabled as **Built-in Display (Not Detected)** and `display status` reports `Built-in display not detected.` The change is session-scoped and may depend on the Mac model and macOS version.
 
 ## Remote desktop performance
 
@@ -144,6 +158,7 @@ All state lives in your home directory:
 | `~/.macvscr/instance.lock` | Single-instance lock; released automatically on exit. |
 | `~/.macvscr/macvscr.app` | Stable `.app` bundle installed by `setup` / Launch at Login. |
 | `~/Library/LaunchAgents/npm.macvscr.plist` | User login agent. |
+| `~/Library/Application Support/macvscr/built-in-display.json` | Saved built-in display ID, used by `macvscr display on` to reconnect. |
 
 Full teardown: `macvscr uninstall` (removes the LaunchAgent, `~/.macvscr/` and the shell alias).
 
@@ -159,6 +174,7 @@ This line bundles the improvements developed in this repository over the 0.5.x b
 - **Editable preset library** with UU / RustDesk portrait size families, full 简体中文 / English localisation and a language switch.
 - **Intel x86_64 support**, custom DPI (100–400%), refresh-rate control and a reproducible remote-desktop FPS benchmark.
 - Expanded unit tests (`swift test`) and investigation docs.
+- **Merged upstream v0.6.0** — built-in display power control (`macvscr display status\|off\|on` plus a tray item) and the matching CI smoke tests.
 
 ## How it works
 

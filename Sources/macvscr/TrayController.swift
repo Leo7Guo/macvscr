@@ -15,6 +15,9 @@ import VSCBridge
 final class TrayController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let display = VirtualDisplay()
+    /// Controls the Mac's built-in panel (disconnect / reconnect) without
+    /// going through the virtual-display policy layer.
+    private let builtInDisplay = BuiltInDisplayController()
 
     /// Set when a DPI / configuration change needs a fresh menu. We close the
     /// open menu and rebuild in menuDidClose, so stale items never stay on
@@ -286,6 +289,28 @@ final class TrayController: NSObject, NSMenuDelegate {
         // open for repeated tick/untick (see SettingsMenuView).
         let config = menu.addItem(withTitle: L10n.s("Config"), action: nil, keyEquivalent: "")
         config.submenu = configurationSubmenu()
+
+        menu.addItem(.separator())
+
+        // Built-in display control (upstream v0.6.0): a disabled "Not Detected"
+        // row on Macs with no internal panel; a disconnected panel stays
+        // actionable so it can be reconnected.
+        let builtInStatus = try? builtInDisplay.status()
+        let builtInTitle = (builtInStatus?.displayID != nil)
+            ? L10n.s("Built-in Display")
+            : L10n.s("Built-in Display (Not Detected)")
+        let builtInItem = menu.addItem(
+            withTitle: builtInTitle,
+            action: #selector(toggleBuiltInDisplay),
+            keyEquivalent: "")
+        builtInItem.target = self
+        builtInItem.isEnabled = builtInStatus.map {
+            $0.displayID != nil && (!$0.isConnected || $0.canDisconnect)
+        } ?? false
+        builtInItem.state = (builtInStatus?.isConnected ?? false) ? .on : .off
+        if builtInStatus?.isConnected == true && builtInStatus?.canDisconnect == false {
+            builtInItem.toolTip = L10n.s("Start macvscr's virtual display or connect another active display on this Mac before disconnecting the built-in display.")
+        }
 
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: L10n.s("Quit"), action: #selector(quit), keyEquivalent: "q")
@@ -795,6 +820,23 @@ final class TrayController: NSObject, NSMenuDelegate {
         aspect = Geometry.aspectFrom(factor: f)
         if res.segment == 1 { logicalWidth = UInt32((Double(height) * f).rounded()) }
         apply()
+    }
+
+    @objc private func toggleBuiltInDisplay() {
+        do {
+            let state = try builtInDisplay.status()
+            if state.isConnected {
+                try builtInDisplay.disconnect()
+            } else {
+                try builtInDisplay.reconnect()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = L10n.s("Could not change the built-in display")
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+        rebuildMenu()
     }
 
     @objc func pickDpi(_ s: NSMenuItem) {
