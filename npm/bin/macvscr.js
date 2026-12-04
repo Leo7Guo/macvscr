@@ -202,9 +202,9 @@ function makeApp() {
 
 function PKG_VERSION() {
   try {
-    return require(path.join(__dirname, '..', 'package.json')).version || '0.5.0';
+    return require(path.join(__dirname, '..', 'package.json')).version || '0.7.0';
   } catch (_) {
-    return '0.5.0';
+    return '0.7.0';
   }
 }
 

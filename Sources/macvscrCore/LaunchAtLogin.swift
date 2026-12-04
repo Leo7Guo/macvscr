@@ -120,7 +120,7 @@ public enum LaunchAtLogin {
     @discardableResult
     public static func ensureStableApp(
         currentExecutable: String? = Bundle.main.executableURL?.path,
-        version: String = "0.5.0",
+        version: String = "0.7.0",
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
         let fm = FileManager.default
@@ -180,7 +180,7 @@ public enum LaunchAtLogin {
     public static func setEnabled(
         _ enabled: Bool,
         currentExecutable: String? = Bundle.main.executableURL?.path,
-        version: String = "0.5.0",
+        version: String = "0.7.0",
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> Bool {
         let fm = FileManager.default

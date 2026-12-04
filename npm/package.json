@@ -1,6 +1,6 @@
 {
   "name": "macvscr",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "description": "macOS menu-bar tool that creates controllable virtual displays — arbitrary resolution, HiDPI, aspect ratio, and iMac presets. Unblocks HiDPI screen-sharing on headless Macs.",
   "scripts": {
     "build:swift": "swift build -c release --disable-sandbox --package-path ..",
@@ -16,6 +16,7 @@
     "binaries/",
     "Resources/",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE"
   ],
   "os": [
