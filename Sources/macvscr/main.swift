@@ -58,8 +58,11 @@ if cli.auto {
     base = persisted
     displayLog.info("config.source=persisted target=\(persisted.logicalWidth, privacy: .public)x\(persisted.logicalHeight, privacy: .public) hidpi=\(persisted.hidpi, privacy: .public)")
 } else {
-    base = VirtualDisplayConfig(logicalWidth: 1280, logicalHeight: 800, hidpi: true, name: "Virtual Display")
-    displayLog.info("config.source=default target=1280x800 hidpi=true")
+    // First install: use the first built-in resolution (MBP, 1280×800 @2x).
+    // Derived from the shipped catalog so the default follows the code.
+    // Any later user change is persisted in config.json and takes precedence.
+    base = Presets.initialConfig
+    displayLog.info("config.source=builtin target=\(base.logicalWidth, privacy: .public)x\(base.logicalHeight, privacy: .public) hidpi=\(base.hidpi, privacy: .public)")
 }
 
 let logicalWidth = cli.width ?? base.logicalWidth

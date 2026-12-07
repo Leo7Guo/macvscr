@@ -48,8 +48,17 @@ public struct Preset: Equatable {
 }
 
 public enum Presets {
-    /// One merged list (iMac presets folded in, distinguished by tail).
+    /// Built-in resolutions, in tray-menu order. The first three are the
+    /// remote-desktop favourites: 1280×800 (13" MacBook), 1/3UW and 1/2UW.
+    /// This list is the single source of truth for the menu — it ships with
+    /// the code and never depends on `~/.macvscr/presets.json`.
     public static let all: [Preset] = [
+        Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
+        // UW portrait families sized for remote-desktop windows (Portrait 1/3
+        // and 1/2 of a 16:9 landscape). Logical @2x geometry:
+        //   1/3UW → 852×1018, 1/2UW → 960×768.
+        Preset(key: "uw13",    physicalWidth: 1704, physicalHeight: 2036, hidpi: true,  tail: ""),
+        Preset(key: "uw12",    physicalWidth: 1920, physicalHeight: 1536, hidpi: true,  tail: ""),
         Preset(key: "1080p",   physicalWidth: 1920, physicalHeight: 1080, hidpi: false, tail: "· 1080p"),
         Preset(key: "4k",      physicalWidth: 3840, physicalHeight: 2160, hidpi: true,  tail: "· 4K"),
         Preset(key: "1440p",   physicalWidth: 2560, physicalHeight: 1440, hidpi: false, tail: "· 1440p"),
@@ -60,13 +69,7 @@ public enum Presets {
         Preset(key: "uw3840",  physicalWidth: 3840, physicalHeight: 1600, hidpi: false, tail: "· UW"),
         Preset(key: "sq1200",  physicalWidth: 2400, physicalHeight: 1920, hidpi: true,  tail: "· 5:4"),
         Preset(key: "sq1000",  physicalWidth: 2000, physicalHeight: 2000, hidpi: true,  tail: "· 1:1"),
-        Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
         Preset(key: "uw2560",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
-        // UW portrait families sized for remote-desktop windows (Portrait 1/3
-        // and 1/2 of a 16:9 landscape). Logical @2x geometry:
-        //   1/3UW → 852×1018, 1/2UW → 960×768.
-        Preset(key: "uw13",    physicalWidth: 1704, physicalHeight: 2036, hidpi: true,  tail: ""),
-        Preset(key: "uw12",    physicalWidth: 1920, physicalHeight: 1536, hidpi: true,  tail: ""),
     ]
 
     /// Logical pixel widths offered in the "宽度" submenu.
@@ -75,6 +78,21 @@ public enum Presets {
     public static let heights: [UInt32] = [800, 1080, 1200, 1440, 1600, 2160]
 
     public static func find(key: String) -> Preset? { all.first { $0.key == key } }
+
+    /// First-install configuration, derived from the FIRST built-in row so the
+    /// startup resolution follows the code catalog rather than a hard-coded
+    /// copy. Once the user changes anything, `config.json` persists it and
+    /// subsequent launches use that instead — later edits are left alone.
+    public static var initialConfig: VirtualDisplayConfig {
+        let first = defaultPresets[0]
+        return VirtualDisplayConfig(
+            logicalWidth: first.logicalWidth,
+            logicalHeight: first.logicalHeight,
+            hidpi: first.hidpi,
+            dpiPercent: first.dpiPercent,
+            name: "Virtual Display"
+        )
+    }
 
     /// The built-in resolutions as editable library entries. They are seeded
     /// once into `PresetLibrary`; from then on every row is managed exactly

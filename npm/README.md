@@ -16,7 +16,7 @@ A macOS menu-bar tool that creates **one controllable virtual display** — arbi
 - **Reliable HiDPI.** The bridge explicitly selects the mode where physical = logical × 2 (or the configured 100–400% DPI), and rebuilds the mode family when density changes — switching `1x → 2x` now works.
 - **Crash / restart safe.** Single-instance lock, a policy watchdog, startup recovery with a 1x emergency fallback, and a physical-pixel ceiling (4096×2304) that rejects descriptors that would crash WindowServer.
 - **Headless mode.** Promote the virtual display to main and disable other displays for the current login session; per-display whitelist / mirror-only / blacklist roles are persisted by EDID fingerprint.
-- **Live controls.** Editable preset library, custom width / height / aspect / DPI, 30/60/120 Hz refresh rate, launch-at-login switch, and a fully localised (简体中文 / English / follow system) tray menu.
+- **Live controls.** Built-in resolution presets, custom width / height / aspect / DPI, 30/60/120 Hz refresh rate, launch-at-login switch, and a fully localised (简体中文 / English / follow system) tray menu.
 - **Built-in display control.** Disconnect / reconnect an iMac's internal panel from the tray menu or `macvscr display off|on`, while the virtual display keeps the session alive (from upstream v0.6.0).
 - **Tuned for remote desktop.** Practical 30 Hz and `@1x` guidance backed by reproducible benchmarks.
 
@@ -60,7 +60,7 @@ macvscr status | start | stop | restart | uninstall
 macvscr display status | off | on          # built-in display control
 ```
 
-Flags are passed straight through to the Swift binary by the npm wrapper, identically for `run` and `setup`. Unspecified options fall back to `~/.macvscr/config.json`, then to the built-in default `1280×800 @2x`.
+Flags are passed straight through to the Swift binary by the npm wrapper, identically for `run` and `setup`. Unspecified options fall back to `~/.macvscr/config.json`. On a fresh install (no saved config) the first built-in preset, **MBP** (`1280×800 @2x`), is used; once you change anything, `config.json` remembers it and later launches reuse your choice.
 
 ### CLI options
 
@@ -96,7 +96,7 @@ Click the display icon to reach:
 
 | Item | What it does |
 |---|---|
-| **Resolution** | Editable preset library. Pick a favourite, **Add Preset…** / **Manage Presets…** to rename, edit, delete or drag-reorder; all entries persist to `presets.json`. |
+| **Resolution** | Built-in presets shipped with the code, led by **MBP** (1280×800 @2x), **1/3UW** and **1/2UW**. Pick one to apply; later changes are remembered in `config.json`. |
 | **Width / Height / Aspect** | Quick-pick lists plus **Custom…** dialogs. Width, height and ratio stay linked (width is the master axis). |
 | **DPI** | 100–400% backing scale, only shown while HiDPI is on. |
 | **Config** | HiDPI, Headless and Launch at Login checkboxes; **Refresh rate ▸** (30/60/120 Hz); **Displays ▸** (per-screen roles, **Restore All to Auto**); **Language ▸** (Follow System / 简体中文 / English). |
@@ -153,7 +153,7 @@ All state lives in your home directory:
 | Path | Contents |
 |---|---|
 | `~/.macvscr/config.json` | Last effective resolution / HiDPI / DPI / refresh / name / headless flag. CLI flags override and persist. |
-| `~/.macvscr/presets.json` | Editable preset library (built-ins are seeded once, then fully user-managed). |
+| `~/.macvscr/presets.json` | Legacy editable preset library (no longer read by the menu; resolutions ship in code). |
 | `~/.macvscr/display-policy.json` | Per-display whitelist / mirror / blacklist overrides. |
 | `~/.macvscr/instance.lock` | Single-instance lock; released automatically on exit. |
 | `~/.macvscr/macvscr.app` | Stable `.app` bundle installed by `setup` / Launch at Login. |
@@ -171,7 +171,7 @@ This line bundles the improvements developed in this repository over the 0.5.x b
 - **HiDPI fixes** — reliable `1x ↔ 2x` switching, mode-family rebuild on density change, tray labels that always match the effective density, unified uppercase `@2X` suffix.
 - **Startup 18 s → 4.58 s** by removing redundant display transactions during launch.
 - **Display policy** — EDID-based whitelist / mirror-only / blacklist roles for dummy plugs, with a **Displays** menu.
-- **Editable preset library** with built-in `1/3UW` / `1/2UW` portrait presets, full 简体中文 / English localisation and a language switch.
+- **Built-in preset library** led by `MBP` / `1/3UW` / `1/2UW`, full 简体中文 / English localisation and a language switch.
 - **Intel x86_64 support**, custom DPI (100–400%), refresh-rate control and a reproducible remote-desktop FPS benchmark.
 - Expanded unit tests (`swift test`) and investigation docs.
 - **Merged upstream v0.6.0** — built-in display power control (`macvscr display status\|off\|on` plus a tray item) and the matching CI smoke tests.

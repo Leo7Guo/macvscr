@@ -123,6 +123,23 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(half.menuLabel, "1/2UW • 960x768 @2X")
     }
 
+    /// The tray resolution list is code-built: the three remote-desktop
+    /// favourites must lead it, and no row may carry a generated
+    /// "Custom Preset N" prefix (those came from stale presets.json files).
+    func testBuiltinOrderStartsWithRemoteFavourites() {
+        let names = Presets.defaultPresets.map(\.name)
+        XCTAssertEqual(Array(names.prefix(3)), ["MBP", "1/3UW", "1/2UW"])
+        XCTAssertEqual(Presets.defaultPresets[0].logicalWidth, 1280)
+        XCTAssertEqual(Presets.defaultPresets[0].logicalHeight, 800)
+    }
+
+    func testNoGenericCustomPresetNames() {
+        let names = Presets.defaultPresets.map(\.name)
+        XCTAssertFalse(names.contains { $0.localizedCaseInsensitiveContains("Custom Preset") },
+                       "built-in list must never contain generated names")
+        XCTAssertFalse(names.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+    }
+
     func testUW2560PresetExists() {
         XCTAssertNotNil(Presets.find(key: "uw2560"), "2560×1080 @2x preset missing")
     }
