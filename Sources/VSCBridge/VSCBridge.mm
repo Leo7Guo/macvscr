@@ -174,10 +174,19 @@ static BOOL vsc_select_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
     // NEVER issued this transaction: applySettings([full, half]) made
     // WindowServer select 2x on its own. The backing-store size IS readable in
     // the creating process, so reduce this to a read-only "already 2x?" check.
-    (void)lw; (void)lh;
+    //
+    // The backing-store pixel size alone CANNOT answer that: the 1x and 2x
+    // members of the family share the same backing store. CGDisplayBounds
+    // reports the LOGICAL point size of the current mode (960x768 for the 2x
+    // member, 1920x1536 for the 1x member), which is what actually
+    // distinguishes them. CGDisplayPixelsWide follows the current mode too,
+    // so it is a logical value as well.
+    (void)pw; (void)ph;
     if (displayID == 0 || displayID == kCGNullDirectDisplay) return NO;
-    return CGDisplayPixelsWide(displayID) == pw &&
-           CGDisplayPixelsHigh(displayID) == ph;
+    CGRect b = CGDisplayBounds(displayID);
+    if (b.size.width < 1.0 || b.size.height < 1.0) return NO;
+    return (uint32_t)llround(b.size.width) == lw &&
+           (uint32_t)llround(b.size.height) == lh;
 #else
     CFArrayRef allModes = CGDisplayCopyAllDisplayModes(displayID, vsc_all_modes_options());
     if (!allModes) return NO;
@@ -659,6 +668,18 @@ bool vsc_validate_display(uint32_t displayID,
         CGDisplayModeRelease(mode);
     }
 
+    // The logical point size of the CURRENT mode. On a 2x (Retina) display
+    // this is half the backing-store pixel size; on a 1x display it equals it.
+    // This is the ONLY signal that tells the two apart, and it is readable
+    // even from the process that created the virtual display.
+    {
+        CGRect b = CGDisplayBounds(displayID);
+        if (b.size.width >= 1.0 && b.size.height >= 1.0) {
+            v.currentBoundsWidth  = (uint32_t)llround(b.size.width);
+            v.currentBoundsHeight = (uint32_t)llround(b.size.height);
+        }
+    }
+
     int modeCount = 0;
     v.hasTargetMode = vsc_mode_family_has(displayID, logicalW, logicalH,
                                           physicalW, physicalH, &modeCount);
@@ -671,24 +692,53 @@ bool vsc_validate_display(uint32_t displayID,
     // process sees the full family). Without this fallback validate() reports
     // mode=false/target=false/modes=0, the create loop burns all 9 attempts,
     // destroys the good display and leaves an orphan behind.
-    // The raw backing-store pixel size IS readable in the creating process, so
-    // if the display is online with a valid UUID and is scanning exactly the
-    // requested physical size, the requested mode is effectively applied.
-    // Intel displays take the normal path above (mode != NULL) and are untouched.
+    //
+    // IMPORTANT (1x vs 2x): the mode family registered for a 2x target holds
+    // BOTH a 2x member (backing 1920x1536, points 960x768) and a 1x member
+    // (backing 1920x1536, points 1920x1536). They share the same backing
+    // store, so the backing size alone CANNOT tell which one is live — only
+    // the LOGICAL size can.
+    //
+    // CGDisplayBounds reports the logical point size of the current mode and
+    // IS readable from the creating process (unlike the mode table):
+    //   960x768  -> the 2x member is live (target achieved)
+    //   1920x1536 -> the 1x member is live (fell back, NOT the target)
+    // The previous version of this fallback simply ASSUMED the requested
+    // logical size, which made a 1x screen look like a successful 2x:
+    // validate() returned ok on the first attempt, the caller stopped
+    // re-applying settings, and the display stayed at 1x (then got persisted
+    // as 1x).
+    //
+    // Note: CGDisplayPixelsWide/High report the LOGICAL size too (they follow
+    // the current mode), so they must be compared against the LOGICAL target,
+    // not the physical one.
     if (!v.hasMode && modeCount == 0 && v.online && v.hasUUID
         && physicalW > 0 && physicalH > 0) {
-        size_t px = CGDisplayPixelsWide(displayID);
-        size_t py = CGDisplayPixelsHigh(displayID);
-        if (px == physicalW && py == physicalH) {
+        uint32_t bw = v.currentBoundsWidth;
+        uint32_t bh = v.currentBoundsHeight;
+        if (bw > 0 && bh > 0) {
+            bool logicalIsTarget   = (bw == logicalW   && bh == logicalH);
+            bool logicalIsPhysical = (bw == physicalW && bh == physicalH);
             v.hasMode = true;
             v.hasTargetMode = true;
             v.modeCount = 1;
-            v.currentPixelWidth = (uint32_t)px;
-            v.currentPixelHeight = (uint32_t)py;
-            v.currentWidth = logicalW;
-            v.currentHeight = logicalH;
-            os_log_info(VSCLog(), "validate.isolated id=%u fallback pixels=%zux%zu logical=%ux%u",
-                        displayID, px, py, logicalW, logicalH);
+            // The descriptor registered the full physical size, so the
+            // backing store is physicalW x physicalH in both members.
+            v.currentPixelWidth  = physicalW;
+            v.currentPixelHeight = physicalH;
+            // Report the OBSERVED logical size, not the requested one, so the
+            // caller's currentIsTarget check can tell 1x from 2x.
+            v.currentWidth  = bw;
+            v.currentHeight = bh;
+            os_log_info(VSCLog(), "validate.isolated id=%u fallback bounds=%ux%u logical=%ux%u physical=%ux%u mode=%s",
+                        displayID, bw, bh, logicalW, logicalH, physicalW, physicalH,
+                        (logicalIsTarget ? "2x" : (logicalIsPhysical ? "1x" : "unknown")));
+            // When the bounds show a 1x scanout, do NOT claim the target mode
+            // is current: the caller must keep re-applying settings until
+            // WindowServer actually switches to 2x.
+            if (logicalIsPhysical && !logicalIsTarget) {
+                v.hasTargetMode = false;
+            }
         }
     }
 

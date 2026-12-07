@@ -133,6 +133,13 @@ typedef struct {
     uint32_t currentHeight;
     uint32_t currentPixelWidth;
     uint32_t currentPixelHeight;
+    /// Logical point size reported by CGDisplayBounds for the CURRENT mode.
+    /// This is the only signal that distinguishes a 1x scanout from a 2x
+    /// one: both expose the same backing-store pixel size, but a 2x display
+    /// reports half the points (960x768) while a 1x display reports the full
+    /// pixel size (1920x1536). 0 means "not readable in this process".
+    uint32_t currentBoundsWidth;
+    uint32_t currentBoundsHeight;
 } VSCDisplayValidation;
 
 /// Validate `displayID` against the target logical/physical pixels. Writes the
