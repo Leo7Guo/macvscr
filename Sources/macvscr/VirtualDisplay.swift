@@ -1005,21 +1005,25 @@ public final class VirtualDisplay {
 
     /// WindowServer registers the 2x mode asynchronously and can take tens of
     /// seconds for some geometries. Fast retry gets us onto 2x at startup; once
-    /// there, a low-frequency watchdog restores the exact mode if an external
-    /// tool switches it (RustDesk "change resolution" does exactly this). The
-    /// watchdog only touches the mode when it actually differs, so it does not
-    /// generate display-config transactions — and thus no remote-view SWITCH —
-    /// while everything is already correct.
+    /// there, a low-frequency watchdog watches for mode changes. An external
+    /// tool (UU / RustDesk "change resolution") is ADOPTED as the new target
+    /// and persisted, not reverted — fighting it only produces a screen that
+    /// flips back seconds after the remote user changed it. Only an unusable
+    /// external mode is rejected. The watchdog touches the mode only when it
+    /// actually differs, so no display transaction is issued while correct.
     private func startHiDPIRetryIfNeeded(_ cfg: VirtualDisplayConfig) {
         hidpiRetry?.cancel()
         hidpiRetry = nil
         guard cfg.hidpi, displayID != 0 else { return }
 
         let id = displayID
-        let pw = cfg.physicalWidth
-        let ph = cfg.physicalHeight
-        let lw = UInt32((Double(pw) / cfg.scale).rounded())
-        let lh = UInt32((Double(ph) / cfg.scale).rounded())
+        // The target follows legitimate external changes (UU / RustDesk
+        // "change resolution"). Only an unusable external mode is rejected.
+        var target = cfg
+        var pw = cfg.physicalWidth
+        var ph = cfg.physicalHeight
+        var lw = UInt32((Double(pw) / cfg.scale).rounded())
+        var lh = UInt32((Double(ph) / cfg.scale).rounded())
 
         func isTargetMode() -> Bool {
             guard let m = CGDisplayCopyDisplayMode(id) else { return false }
@@ -1045,16 +1049,38 @@ public final class VirtualDisplay {
                 return
             }
             if watching {
-                // External change: restore the exact requested mode on the
-                // SAME display (no destroy/create, so the display ID and any
-                // remote capture target stay stable).
-                let switched = vsc_apply_hidpi_mode(id, pw, ph, lw, lh)
-                displayLog.info("hidpi.watchdog.restore id=\(id, privacy: .public) switched=\(switched, privacy: .public)")
-                if !switched, let ref = self.ref {
-                    _ = self.reapply(ref, cfg, capacity: self.refCapacity ?? (pw, ph))
+                // External tool (UU / RustDesk / System Settings) switched the
+                // mode. Adopt it instead of fighting back: the new geometry
+                // becomes the watchdog target and is reported to the tray so
+                // it is persisted — the resolution now survives a restart.
+                // Same display, so the remote capture target stays stable.
+                if let m = CGDisplayCopyDisplayMode(id),
+                   let adopted = DisplayRecovery.adoptedConfig(
+                       logicalWidth: UInt32(max(m.width, 0)),
+                       logicalHeight: UInt32(max(m.height, 0)),
+                       pixelWidth: UInt32(max(m.pixelWidth, 0)),
+                       pixelHeight: UInt32(max(m.pixelHeight, 0)),
+                       refreshRate: m.refreshRate,
+                       basedOn: target) {
+                    pw = adopted.physicalWidth
+                    ph = adopted.physicalHeight
+                    lw = adopted.logicalWidth
+                    lh = adopted.logicalHeight
+                    target = adopted
+                    self.config = adopted
+                    self.onEffectiveConfigChanged?(adopted)
+                    displayLog.info("hidpi.watchdog.adopt id=\(id, privacy: .public) logical=\(lw)x\(lh) px=\(pw)x\(ph) hidpi=\(adopted.hidpi, privacy: .public)")
+                } else {
+                    // Unusable geometry (beyond GPU ceiling / malformed mode):
+                    // fall back to the last known-good target.
+                    let switched = vsc_apply_hidpi_mode(id, pw, ph, lw, lh)
+                    displayLog.error("hidpi.watchdog.restore id=\(id, privacy: .public) switched=\(switched, privacy: .public) reason=external_mode_rejected")
+                    if !switched, let ref = self.ref {
+                        _ = self.reapply(ref, target, capacity: self.refCapacity ?? (pw, ph))
+                    }
                 }
-                // A mode-switch transaction can drop the mirror set and hand
-                // the menu bar back to the dummy plug. Re-assert both without
+                // An external transaction can drop the mirror set and hand the
+                // menu bar back to the dummy plug. Re-assert both without
                 // recreating the display, so remote capture stays stable.
                 self.retryMirrorTargets()
                 _ = vsc_set_main_display(id)
@@ -1078,7 +1104,7 @@ public final class VirtualDisplay {
                 return
             }
             if attempts % 2 == 0, let ref = self.ref {
-                _ = self.reapply(ref, cfg, capacity: self.refCapacity ?? (pw, ph))
+                _ = self.reapply(ref, target, capacity: self.refCapacity ?? (pw, ph))
             }
         }
         timer.resume()

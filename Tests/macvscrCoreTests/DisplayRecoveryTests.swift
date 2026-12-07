@@ -105,4 +105,73 @@ final class DisplayRecoveryTests: XCTestCase {
         XCTAssertEqual(fb.physicalHeight, 800)
         XCTAssertTrue(fb.headless)
     }
+
+    // MARK: - Adopting an external resolution change (UU / RustDesk)
+
+    private var baseConfig: VirtualDisplayConfig {
+        VirtualDisplayConfig(logicalWidth: 852, logicalHeight: 1018,
+                             hidpi: true, refreshRate: 60, dpiPercent: 200,
+                             name: "Virtual Display", headless: true)
+    }
+
+    func testAdoptExternal2xModeKeepsGeometryAndIdentity() {
+        let adopted = DisplayRecovery.adoptedConfig(
+            logicalWidth: 1280, logicalHeight: 800,
+            pixelWidth: 2560, pixelHeight: 1600,
+            refreshRate: 60, basedOn: baseConfig)
+        XCTAssertEqual(adopted?.logicalWidth, 1280)
+        XCTAssertEqual(adopted?.logicalHeight, 800)
+        XCTAssertEqual(adopted?.physicalWidth, 2560)
+        XCTAssertTrue(adopted?.hidpi ?? false)
+        XCTAssertEqual(adopted?.dpiPercent, 200)
+        XCTAssertEqual(adopted?.name, "Virtual Display")
+        XCTAssertTrue(adopted?.headless ?? false,
+                      "headless state must survive an external resolution change")
+    }
+
+    func testAdoptExternal1xModeDisablesHiDPI() {
+        let adopted = DisplayRecovery.adoptedConfig(
+            logicalWidth: 1280, logicalHeight: 800,
+            pixelWidth: 1280, pixelHeight: 800,
+            refreshRate: 50, basedOn: baseConfig)
+        XCTAssertEqual(adopted?.hidpi, false)
+        XCTAssertNil(adopted?.dpiPercent)
+        XCTAssertEqual(adopted?.scale, 1)
+        XCTAssertEqual(adopted?.refreshRate, 50)
+    }
+
+    func testAdoptExternalFractionalScaleRoundTrips() {
+        let adopted = DisplayRecovery.adoptedConfig(
+            logicalWidth: 1000, logicalHeight: 800,
+            pixelWidth: 1500, pixelHeight: 1200,
+            refreshRate: 60, basedOn: baseConfig)
+        XCTAssertTrue(adopted?.hidpi ?? false)
+        XCTAssertEqual(adopted?.dpiPercent, 150)
+        XCTAssertEqual(adopted?.physicalWidth, 1500)
+    }
+
+    func testAdoptRejectsUnusableExternalGeometry() {
+        // Beyond the GPU ceiling — adopting would break WindowServer.
+        XCTAssertNil(DisplayRecovery.adoptedConfig(
+            logicalWidth: 3440, logicalHeight: 1440,
+            pixelWidth: 6880, pixelHeight: 2880,
+            refreshRate: 60, basedOn: baseConfig))
+        // Zero-sized or malformed modes.
+        XCTAssertNil(DisplayRecovery.adoptedConfig(
+            logicalWidth: 0, logicalHeight: 0,
+            pixelWidth: 0, pixelHeight: 0,
+            refreshRate: 60, basedOn: baseConfig))
+        XCTAssertNil(DisplayRecovery.adoptedConfig(
+            logicalWidth: 1280, logicalHeight: 800,
+            pixelWidth: 640, pixelHeight: 400,
+            refreshRate: 60, basedOn: baseConfig))
+    }
+
+    func testAdoptFallsBackToBaseRefreshRateWhenMissing() {
+        let adopted = DisplayRecovery.adoptedConfig(
+            logicalWidth: 1280, logicalHeight: 800,
+            pixelWidth: 2560, pixelHeight: 1600,
+            refreshRate: 0, basedOn: baseConfig)
+        XCTAssertEqual(adopted?.refreshRate, 60)
+    }
 }
