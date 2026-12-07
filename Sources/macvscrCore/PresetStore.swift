@@ -45,7 +45,6 @@ public final class PresetLibrary: ObservableObject {
             presets = []
             return
         }
-        presets = decoded
         if !UserDefaults.standard.bool(forKey: Self.seededDefaultsKey) {
             mergeDefaults()
         }

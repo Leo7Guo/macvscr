@@ -498,33 +498,25 @@ final class TrayController: NSObject, NSMenuDelegate {
         apply()   // full rebuild: refresh rate is baked into the display mode
     }
 
-    /// The Resolution list IS the managed favourites list. Built-in
-    /// resolutions are seeded into `library.presets`, so every row here is
-    /// editable/deletable in the management window and shares the same status.
+    /// The Resolution list comes straight from the built-in catalog in code.
+    /// It ships with the app: no dependency on `~/.macvscr/presets.json`, so
+    /// stale rows from older versions can never leak a "Custom Preset" prefix
+    /// into the tray. Order is defined by `Presets.all`.
     private func presetsSubmenu() -> NSMenu {
         let m = NSMenu(); m.autoenablesItems = false
 
-        for c in library.presets {
+        for c in Presets.defaultPresets {
             // HiDPI is a global switch: render the row with the LIVE density so
             // the label never claims @2X while HiDPI is off (and vice versa).
             let title = c.menuLabel(hidpi: hidpi, dpiPercent: dpiPercent)
             let item = m.addItem(withTitle: title, action: #selector(applyCustomPreset(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = c.id.uuidString
+            // Carry the preset value itself — no lookup in the on-disk library.
+            item.representedObject = c
             if isActive(c) {
                 item.state = .on
             }
         }
-
-        if library.presets.isEmpty {
-            let add = m.addItem(withTitle: L10n.s("Add Preset…"), action: #selector(manageCustomPresets), keyEquivalent: "")
-            add.target = self
-            add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        }
-
-        let manage = m.addItem(withTitle: L10n.s("Manage Presets…"), action: #selector(manageCustomPresets), keyEquivalent: "")
-        manage.target = self
-        manage.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
         return m
     }
 
@@ -703,9 +695,7 @@ final class TrayController: NSObject, NSMenuDelegate {
     // MARK: Actions
 
     @objc func applyCustomPreset(_ s: NSMenuItem) {
-        guard let idStr = s.representedObject as? String,
-              let id = UUID(uuidString: idStr),
-              let c = library.find(id: id) else { return }
+        guard let c = s.representedObject as? CustomPreset else { return }
         // Debounce: rapid picks collapse to the last one, so WindowServer never
         // sees a queue of overlapping mode transactions.
         pendingPresetSwitch?.cancel()
