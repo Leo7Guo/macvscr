@@ -603,6 +603,34 @@ bool vsc_validate_display(uint32_t displayID,
                                           physicalW, physicalH, &modeCount);
     v.modeCount = modeCount;
 
+    // Apple Silicon (macOS 26/27): a process CANNOT read the mode table of a
+    // CGVirtualDisplay it created itself — CGDisplayCopyDisplayMode returns
+    // NULL and CGDisplayCopyAllDisplayModes is empty — even though WindowServer
+    // registered every mode and the display scans out correctly (a separate
+    // process sees the full family). Without this fallback validate() reports
+    // mode=false/target=false/modes=0, the create loop burns all 9 attempts,
+    // destroys the good display and leaves an orphan behind.
+    // The raw backing-store pixel size IS readable in the creating process, so
+    // if the display is online with a valid UUID and is scanning exactly the
+    // requested physical size, the requested mode is effectively applied.
+    // Intel displays take the normal path above (mode != NULL) and are untouched.
+    if (!v.hasMode && modeCount == 0 && v.online && v.hasUUID
+        && physicalW > 0 && physicalH > 0) {
+        size_t px = CGDisplayPixelsWide(displayID);
+        size_t py = CGDisplayPixelsHigh(displayID);
+        if (px == physicalW && py == physicalH) {
+            v.hasMode = true;
+            v.hasTargetMode = true;
+            v.modeCount = 1;
+            v.currentPixelWidth = (uint32_t)px;
+            v.currentPixelHeight = (uint32_t)py;
+            v.currentWidth = logicalW;
+            v.currentHeight = logicalH;
+            os_log_info(VSCLog(), "validate.isolated id=%u fallback pixels=%zux%zu logical=%ux%u",
+                        displayID, px, py, logicalW, logicalH);
+        }
+    }
+
     v.invalidIdentity = (v.vendor == 0xFFFFFFFF || v.model == 0xFFFFFFFF || v.serial == 0xFFFFFFFF);
     // Phantom IDs report a contradictory mix of these flags.
     v.suspiciousFlags = (v.mirror && v.asleep);
