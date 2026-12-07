@@ -1,6 +1,9 @@
 import macvscrCore
 import AppKit
 import VSCBridge
+#if arch(arm64)
+import Darwin
+#endif
 
 /// Owns the status item, the live virtual display, and the editable
 /// width + aspect + hidpi state (all in LOGICAL pixels). The whole NSMenu is
@@ -902,6 +905,53 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     @objc func quit() { shutdown(); NSApp.terminate(nil) }
 
+    /// Apple Silicon (macOS 26/27) cannot reliably switch a CGVirtualDisplay's
+    /// mode at runtime: applySettings either kills WindowServer's display proxy
+    /// or falls back to a 1024x576 safe mode. The one path proven to land the
+    /// EXACT requested resolution is a fresh process startup — startup creates
+    /// a brand-new descriptor with the target geometry already registered and
+    /// validates it with the pixel fallback. So on arm64 we persist the target
+    /// config and relaunch ourselves instead of re-moding in place.
+    #if arch(arm64)
+    private func restartToApply(_ cfg: VirtualDisplayConfig) {
+        // Persist first: the relaunched process reads config.json at startup.
+        persist(cfg)
+        applied = cfg
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let uid = getuid()
+        let exe = Bundle.main.executablePath ?? ""
+        let bundle = Bundle.main.bundlePath
+        let launchScript = """
+        #!/bin/sh
+        i=0
+        while kill -0 \(pid) 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+        if launchctl print gui/\(uid)/npm.macvscr >/dev/null 2>&1; then
+          launchctl kickstart -k gui/\(uid)/npm.macvscr >/dev/null 2>&1
+        elif [ -d "\(bundle)" ]; then
+          open -a "\(bundle)" >/dev/null 2>&1
+        elif [ -x "\(exe)" ]; then
+          "\(exe)" >/dev/null 2>&1 &
+        fi
+        """
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("macvscr-relaunch-\(pid).sh")
+        try? launchScript.write(to: tmp, atomically: true, encoding: .utf8)
+        chmod(tmp.path, S_IRUSR | S_IWUSR | S_IXUSR)
+
+        let task = Process()
+        task.launchPath = "/bin/sh"
+        task.arguments = [tmp.path]
+        task.standardOutput = nil
+        task.standardError = nil
+        try? task.run()
+
+        displayLog.info("apply.relaunch arm64 target=\(cfg.logicalWidth)x\(cfg.logicalHeight) pid=\(pid) action=restart_process")
+        shutdown()
+        NSApp.terminate(nil)
+    }
+    #endif
+
     /// Release the virtual display before the process exits, so a restart does
     /// not inherit a stale registration (SIGTERM/SIGINT path).
     func shutdown() {
@@ -942,6 +992,13 @@ final class TrayController: NSObject, NSMenuDelegate {
             applied = cfg
             persist(cfg)
         } else {
+            #if arch(arm64)
+            // Runtime mode switching is unreliable on Apple Silicon/macOS 27
+            // (proxy crash or 1024x576 fallback). The startup path lands the
+            // exact geometry, so persist + relaunch instead of re-moding live.
+            restartToApply(cfg)
+            return
+            #else
             displayLog.info("apply.begin target=\(target, privacy: .public)")
             let ok = display.reconfigure(cfg)
             let ms = String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - started) * 1000)
@@ -958,6 +1015,7 @@ final class TrayController: NSObject, NSMenuDelegate {
                 displayLog.error("apply.failed target=\(target, privacy: .public) keeping=\(self.applied?.logicalWidth ?? 0)x\(self.applied?.logicalHeight ?? 0)")
                 presentApplyFailure(target)
             }
+            #endif
         }
         if rebuildMenu { self.rebuildMenu() }
         syncSettings()
@@ -1005,7 +1063,13 @@ final class TrayController: NSObject, NSMenuDelegate {
                                        dpiPercent: p.dpiPercent,
                                        name: "Virtual Display",
                                        headless: headless)
+        #if arch(arm64)
+        // Live preview would require a runtime mode switch, which is unsafe on
+        // Apple Silicon/macOS 27. Skip it; committing via apply() relaunches.
+        displayLog.info("preview.skipped arm64 target=\(cfg.logicalWidth)x\(cfg.logicalHeight)")
+        #else
         if display.config != cfg { _ = display.reconfigure(cfg) }
+        #endif
         rebuildMenu()
         preview.arm(onExpire: { [weak self] in self?.revertPreview() },
                     onTick:    { [weak self] in self?.preview.objectWillChange.send() })
@@ -1014,7 +1078,11 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// Revert to the last committed config (timer expiry, or a failed preview).
     func revertPreview() {
         guard let cfg = applied else { preview.clear(); rebuildMenu(); return }
+        #if arch(arm64)
+        // No live preview was applied on arm64, so nothing to revert in place.
+        #else
         if display.config != cfg { _ = display.reconfigure(cfg) }
+        #endif
         preview.clear()
         rebuildMenu()
     }
