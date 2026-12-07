@@ -166,6 +166,19 @@ static BOOL vsc_mode_is_hidpi(uint32_t displayID, uint32_t pw, uint32_t ph,
 // whose point size is the logical size, then make it current.
 static BOOL vsc_select_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
                                   uint32_t lw, uint32_t lh) {
+#if defined(__arm64__)
+    // Apple Silicon: the creating process cannot enumerate its own virtual
+    // display's mode family, and CGConfigureDisplayWithDisplayMode on a
+    // CGVirtualDisplay tears down WindowServer's proxy ("server died") or
+    // pins the display at 1x. The original arm64-only implementation (v0.2.0)
+    // NEVER issued this transaction: applySettings([full, half]) made
+    // WindowServer select 2x on its own. The backing-store size IS readable in
+    // the creating process, so reduce this to a read-only "already 2x?" check.
+    (void)lw; (void)lh;
+    if (displayID == 0 || displayID == kCGNullDirectDisplay) return NO;
+    return CGDisplayPixelsWide(displayID) == pw &&
+           CGDisplayPixelsHigh(displayID) == ph;
+#else
     CFArrayRef allModes = CGDisplayCopyAllDisplayModes(displayID, vsc_all_modes_options());
     if (!allModes) return NO;
     CGDisplayModeRef target = NULL;
@@ -191,6 +204,7 @@ static BOOL vsc_select_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
     }
     CFRelease(allModes);
     return switched;
+#endif
 }
 
 bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
@@ -202,6 +216,12 @@ bool vsc_apply_hidpi_mode(uint32_t displayID, uint32_t pw, uint32_t ph,
 
 bool vsc_recommit_current_mode(uint32_t displayID) {
     if (displayID == 0 || displayID == kCGNullDirectDisplay) return false;
+#if defined(__arm64__)
+    // Apple Silicon: a "recommit" is another CGConfigureDisplayWithDisplayMode
+    // transaction. The original arm64 implementation never needed it; issuing
+    // it here is one of the paths that kills the virtual-display proxy.
+    return YES;
+#else
     CGDisplayModeRef cur = CGDisplayCopyDisplayMode(displayID);
     if (!cur) return false;
     BOOL ok = NO;
@@ -214,6 +234,7 @@ bool vsc_recommit_current_mode(uint32_t displayID) {
     CGDisplayModeRelease(cur);
     os_log_info(VSCLog(), "recommit id=%u ok=%d", displayID, ok);
     return ok ? true : false;
+#endif
 }
 
 /// Build the settings for `cfg`, apply them and select the HiDPI mode when
@@ -278,10 +299,21 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
     // Pre-register every common size so later switches are pure mode selection
     // (no re-apply, no rebuild, stable UUID). Each size gains its 2x logical
     // half only when HiDPI is on.
+    //
+    // Apple Silicon: SKIP the pre-registered family. The original arm64-only
+    // build registered exactly [full, half] and WindowServer picked the 2x mode
+    // reliably. The larger family was added for Intel in-place switching; on
+    // Apple Silicon it contributes to the mode table being unreadable and to
+    // WindowServer choosing a 1x mode. arm64 switches reLaunch the process, so
+    // no family is needed here.
+#if !defined(__arm64__)
     BOOL hidpi = (s.hiDPI != 0);
     for (uint32_t i = 0; i < extraCount; i++) {
         vsc_add_mode_pair(modes, seen, extraWidths[i], extraHeights[i], cfg->refreshRate, hidpi);
     }
+#else
+    (void)extraWidths; (void)extraHeights; (void)extraCount;
+#endif
     s.modes = modes;
     BOOL applied = [vd applySettings:s];
     os_log_info(VSCLog(), "applySettings id=%u ok=%d hiDPI=%d modes=%lu physical=%ux%u logical=%ux%u extra=%u",
@@ -289,11 +321,13 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
                 cfg->width, cfg->height,
                 (unsigned)(cfg->width / scale), (unsigned)(cfg->height / scale), extraCount);
 
-    // macOS does NOT reliably auto-select the HiDPI mode: it frequently picks
-    // the 1x "full" mode instead, so every UI element renders at half size even
-    // though the 2x backing mode exists. Explicitly switch to the mode whose
-    // backing store is 2x its point size. WindowServer registers modes
-    // asynchronously, so poll briefly until it appears.
+    // macOS does NOT reliably auto-select the HiDPI mode on Intel: it often
+    // picks the 1x "full" mode, so explicitly switch to the 2x-backing mode.
+    // Apple Silicon: the original arm64-only build skipped this entirely and
+    // let WindowServer select 2x; forcing a transaction here is what pins the
+    // display at 1x / kills the virtual-display proxy. Only the Intel path
+    // polls for the asynchronously registered mode.
+#if !defined(__arm64__)
     if (s.hiDPI) {
         uint32_t targetW = (uint32_t)llround(cfg->width / scale);
         uint32_t targetH = (uint32_t)llround(cfg->height / scale);
@@ -303,6 +337,7 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
             if (!switched) usleep(50000);
         }
     }
+#endif
     return applied;
 }
 
@@ -316,6 +351,14 @@ static BOOL vsc_apply_config(CGVirtualDisplay *vd, const VSCDisplayConfig *cfg,
 static void vsc_rebuild_hidpi_after_transaction(CGVirtualDisplay *vd,
                                                 const VSCDisplayConfig *cfg) {
     if (!vd || !cfg) return;
+#if defined(__arm64__)
+    // Apple Silicon: the original arm64-only build never re-applied settings
+    // after the anti-main-steal transaction. WindowServer keeps the 2x mode it
+    // selected at applySettings time; a second applySettings only risks
+    // dropping it. No-op here.
+    (void)vd; (void)cfg;
+    return;
+#else
     double scale = cfg->scale > 0 ? cfg->scale : 2.0;
     if (scale < 1.5) return;
     uint32_t targetW = (uint32_t)llround(cfg->width / scale);
@@ -326,6 +369,7 @@ static void vsc_rebuild_hidpi_after_transaction(CGVirtualDisplay *vd,
     // applySettings re-registers the mode family; vsc_apply_config then selects
     // 2x with bounded retry, so one call is enough here.
     vsc_apply_config(vd, cfg, NULL, NULL, 0);
+#endif
 }
 
 VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg,
@@ -354,6 +398,23 @@ VSCDisplayRef vsc_create(const VSCDisplayConfig *cfg,
     d.vendorID = 0xeeee;
     d.productID = (vsc_djb2([name UTF8String]) >> 16) & 0xFFFF;
     d.serialNum = vsc_djb2([name UTF8String]);
+#if defined(__arm64__)
+    // Apple Silicon: a CGVirtualDisplay left behind by a hard-killed process
+    // keeps its EDID identity (name -> serial). A replacement with the SAME
+    // name is rejected (create.null), which deadlocks when an orphan occupies
+    // the single virtual-display slot and shares the target geometry. Mix in a
+    // per-process nonce so each launch is a distinct identity and can always
+    // create the requested 2x display. Normal tray-driven switches exit the
+    // old process gracefully (no orphan); the nonce only matters as a recovery
+    // path after a crash. The user-visible display name is unchanged.
+    static uint32_t s_nonce = 0;
+    if (s_nonce == 0) {
+        s_nonce = (uint32_t)(getpid() ^ (uint32_t)(CFAbsoluteTimeGetCurrent() * 1000000.0));
+        if (s_nonce == 0) s_nonce = 1;
+    }
+    d.serialNum ^= s_nonce;
+    d.productID = (d.productID ^ (s_nonce >> 16)) & 0xFFFF;
+#endif
     d.dispatchQueue = dispatch_queue_create("com.vsc.virtualdisplay", DISPATCH_QUEUE_SERIAL);
 
     CGVirtualDisplay *vd = [[CGVirtualDisplay alloc] initWithDescriptor:d];
