@@ -97,4 +97,45 @@ public enum DisplayRecovery {
             headless: cfg.headless
         )
     }
+
+    /// Build a committed config describing a mode that an EXTERNAL tool
+    /// (UU / RustDesk "change resolution", System Settings) switched the
+    /// display to. The watchdog adopts this instead of fighting the external
+    /// change, so the new resolution survives a restart.
+    ///
+    /// Returns nil when the observed geometry is unusable — zero size,
+    /// non-integer upscaling beyond the GPU ceiling, or backing smaller than
+    /// the logical size. The caller then restores the last known-good mode.
+    public static func adoptedConfig(
+        logicalWidth: UInt32, logicalHeight: UInt32,
+        pixelWidth: UInt32, pixelHeight: UInt32,
+        refreshRate: Double, basedOn base: VirtualDisplayConfig
+    ) -> VirtualDisplayConfig? {
+        guard logicalWidth > 0, logicalHeight > 0,
+              pixelWidth >= logicalWidth, pixelHeight >= logicalHeight,
+              fitsHardware(physicalWidth: pixelWidth, physicalHeight: pixelHeight)
+        else { return nil }
+
+        let scaleW = Double(pixelWidth) / Double(logicalWidth)
+        let scaleH = Double(pixelHeight) / Double(logicalHeight)
+        // Non-uniform backing (e.g. 1280x800 logical / 2560x1440 physical)
+        // cannot be represented by a single scale factor — reject it so the
+        // watchdog does not re-adopt on every tick.
+        guard abs(scaleW - scaleH) < 0.01 else { return nil }
+
+        // Preserve the exact ratio so physicalWidth/Height round-trip to the
+        // observed mode. Otherwise isTargetMode() never matches and the
+        // watchdog would adopt repeatedly every 3 seconds.
+        let percent = Int((scaleW * 100).rounded())
+        let hidpi = percent > 100
+        return VirtualDisplayConfig(
+            logicalWidth: logicalWidth,
+            logicalHeight: logicalHeight,
+            hidpi: hidpi,
+            refreshRate: refreshRate > 0 ? refreshRate : base.refreshRate,
+            dpiPercent: hidpi ? percent : nil,
+            name: base.name,
+            headless: base.headless
+        )
+    }
 }
