@@ -360,6 +360,16 @@ public final class VirtualDisplay {
     /// touched, and the virtual display is never recreated.
     private func startPolicyWatchdogIfNeeded() {
         guard config?.headless == true, displayID != 0 else { return }
+        #if arch(arm64)
+        // Apple Silicon: CGSConfigureDisplayEnabled cannot reliably retire a
+        // virtual orphan (it stays online), so CGMainDisplayID keeps drifting
+        // to the ghost and this watchdog loops forever trying to repair main —
+        // burning ~40% CPU. There are no physical displays to mirror/restore
+        // on a headless Mac mini, so the repair has nothing useful to do. The
+        // main display is asserted once during commit; leave it at that.
+        displayLog.info("policy.watchdog.skip.apple_silicon id=\(self.displayID, privacy: .public) reason=virtual_orphan_main_drift")
+        return
+        #endif
         policyWatchdog?.cancel()
         policyWatchdog = nil
         policyGaveUp = false
@@ -1015,6 +1025,19 @@ public final class VirtualDisplay {
         hidpiRetry?.cancel()
         hidpiRetry = nil
         guard cfg.hidpi, displayID != 0 else { return }
+
+        #if arch(arm64)
+        // Apple Silicon: the original arm64-only build had NO mode watchdog.
+        // On macOS 27 the creating process cannot read its own display's mode
+        // table (CGDisplayCopyDisplayMode returns a 1x mode), so isTargetMode()
+        // below sees 1920x1536 where the target is 960x768 and the "external
+        // change" branch ADOPTS it, persisting hidpi=false. That is exactly
+        // the 2x -> 1x downgrade observed in the field. The create path already
+        // validates the real 2x mode via the bridge's pixel fallback, so leave
+        // the display alone after creation — no watchdog, no adopt.
+        displayLog.info("hidpi.watchdog.skip.apple_silicon id=\(self.displayID, privacy: .public) reason=mode_table_unreadable")
+        return
+        #endif
 
         let id = displayID
         // The target follows legitimate external changes (UU / RustDesk
