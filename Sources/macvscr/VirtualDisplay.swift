@@ -1144,10 +1144,25 @@ public final class VirtualDisplay {
             return false
         }
 
-        // An owned OR attached virtual display is re-moded in place: apply the
-        // new settings on the same CGVirtualDisplay and select the mode. The
-        // old "destroy then recreate" path is what triggers WindowServer's
-        // reconfigureDisplays() assertion on this GPU.
+        // An owned OR attached virtual display is normally re-moded in place:
+        // apply new settings on the same CGVirtualDisplay and select the mode.
+        // That avoids a WindowServer reconfigureDisplays() assertion on Intel.
+        //
+        // Apple Silicon / macOS 26+ is different: the creating process cannot
+        // enumerate its own display's mode table, so `vsc_apply_hidpi_mode`
+        // (which drives CGConfigureDisplayWithDisplayMode) either no-ops or
+        // kills WindowServer's virtual-display proxy ("server died"), taking
+        // every virtual display offline. The proven-safe path on that platform
+        // is a full rebuild via create(): it builds a brand-new descriptor with
+        // the target geometry already registered, validates it with the pixel
+        // fallback, then destroys the old display in commit(). Startup already
+        // uses exactly this path successfully on Apple Silicon.
+        #if arch(arm64)
+        if displayID != 0 {
+            displayLog.info("reconfigure.rebuild.apple_silicon id=\(self.displayID, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) reason=inplace_mode_table_isolated")
+            return create(cfg)
+        }
+        #else
         if displayID != 0, ref != nil || isAttached {
             if let cap = refCapacity,
                DisplayRecovery.canApplyInPlace(physicalWidth: cfg.physicalWidth,
@@ -1159,6 +1174,7 @@ public final class VirtualDisplay {
             displayLog.error("reconfigure.inplace.fail id=\(self.displayID, privacy: .public) target=\(cfg.logicalWidth)x\(cfg.logicalHeight) action=keep_current")
             return false
         }
+        #endif
 
         if crashRecovery {
             displayLog.error("reconfigure.suppressed target=\(cfg.logicalWidth)x\(cfg.logicalHeight) reason=crash_recovery_no_display")
