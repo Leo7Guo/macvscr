@@ -56,9 +56,9 @@ public enum Presets {
         Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
         // UW portrait families sized for remote-desktop windows (Portrait 1/3
         // and 1/2 of a 16:9 landscape). Logical @2x geometry:
-        //   1/3UW → 852×1018, 1/2UW → 960×768.
-        Preset(key: "uw13",    physicalWidth: 1704, physicalHeight: 2036, hidpi: true,  tail: ""),
-        Preset(key: "uw12",    physicalWidth: 1920, physicalHeight: 1536, hidpi: true,  tail: ""),
+        //   1/3UW → 852×1005, 1/2UW → 960×754.
+        Preset(key: "uw13",    physicalWidth: 1704, physicalHeight: 2010, hidpi: true,  tail: ""),
+        Preset(key: "uw12",    physicalWidth: 1920, physicalHeight: 1508, hidpi: true,  tail: ""),
         Preset(key: "1080p",   physicalWidth: 1920, physicalHeight: 1080, hidpi: false, tail: "· 1080p"),
         Preset(key: "4k",      physicalWidth: 3840, physicalHeight: 2160, hidpi: true,  tail: "· 4K"),
         Preset(key: "1440p",   physicalWidth: 2560, physicalHeight: 1440, hidpi: false, tail: "· 1440p"),

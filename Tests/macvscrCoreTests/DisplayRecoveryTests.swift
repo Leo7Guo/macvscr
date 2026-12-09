@@ -109,7 +109,7 @@ final class DisplayRecoveryTests: XCTestCase {
     // MARK: - Adopting an external resolution change (UU / RustDesk)
 
     private var baseConfig: VirtualDisplayConfig {
-        VirtualDisplayConfig(logicalWidth: 852, logicalHeight: 1018,
+        VirtualDisplayConfig(logicalWidth: 852, logicalHeight: 1005,
                              hidpi: true, refreshRate: 60, dpiPercent: 200,
                              name: "Virtual Display", headless: true)
     }

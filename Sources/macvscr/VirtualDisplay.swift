@@ -35,8 +35,8 @@ public final class VirtualDisplay {
     /// preset up to 1280x1000 logical.
     private static let commonModes: [(UInt32, UInt32)] = [
         (2560, 1600),   // 1280x800 @2x (MBP)
-        (1920, 1536),   // 960x768  @2x (1/2UW)
-        (1704, 2036),   // 852x1018 @2x (1/3UW)
+        (1920, 1508),   // 960x754  @2x (1/2UW)
+        (1704, 2010),   // 852x1005 @2x (1/3UW)
         (2560, 1440),   // 1280x720 @2x
         (1920, 1080),   // 960x540 @2x
     ]
@@ -1219,7 +1219,7 @@ public final class VirtualDisplay {
         // target needs does not exist until applySettings runs at the new scale.
         // `modeFamily` lists common physical sizes but says nothing about which
         // backing family is loaded — checking only the physical size silently
-        // skips this re-apply (1704x2036 is in commonModes even at 1x), which is
+        // skips this re-apply (1704x2010 is in commonModes even at 1x), which is
         // why toggling HiDPI on from a 1x screen used to fail with target=false.
         let densityChanged = config?.scale != cfg.scale
         let physicalMissing = !modeFamily.contains(where: { $0 == (cfg.physicalWidth, cfg.physicalHeight) })

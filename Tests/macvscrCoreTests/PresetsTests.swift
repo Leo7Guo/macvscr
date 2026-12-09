@@ -107,20 +107,20 @@ final class PresetsTests: XCTestCase {
         guard let third = Presets.find(key: "uw13") else { return XCTFail("1/3UW preset missing") }
         XCTAssertEqual(third.name, "1/3UW")
         XCTAssertEqual(third.logicalWidth, 852)
-        XCTAssertEqual(third.logicalHeight, 1018)
+        XCTAssertEqual(third.logicalHeight, 1005)
         XCTAssertEqual(third.physicalWidth, 1704)
-        XCTAssertEqual(third.physicalHeight, 2036)
+        XCTAssertEqual(third.physicalHeight, 2010)
         XCTAssertTrue(third.hidpi)
-        XCTAssertEqual(third.menuLabel, "1/3UW • 852x1018 @2X")
+        XCTAssertEqual(third.menuLabel, "1/3UW • 852x1005 @2X")
 
         guard let half = Presets.find(key: "uw12") else { return XCTFail("1/2UW preset missing") }
         XCTAssertEqual(half.name, "1/2UW")
         XCTAssertEqual(half.logicalWidth, 960)
-        XCTAssertEqual(half.logicalHeight, 768)
+        XCTAssertEqual(half.logicalHeight, 754)
         XCTAssertEqual(half.physicalWidth, 1920)
-        XCTAssertEqual(half.physicalHeight, 1536)
+        XCTAssertEqual(half.physicalHeight, 1508)
         XCTAssertTrue(half.hidpi)
-        XCTAssertEqual(half.menuLabel, "1/2UW • 960x768 @2X")
+        XCTAssertEqual(half.menuLabel, "1/2UW • 960x754 @2X")
     }
 
     /// The tray resolution list is code-built: the three remote-desktop
