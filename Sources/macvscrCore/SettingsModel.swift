@@ -12,6 +12,8 @@ public final class SettingsModel: ObservableObject {
     @Published public var hidpi: Bool = true
     @Published public var headless: Bool = false
     @Published public var launchAtLogin: Bool = false
+    @Published public var quitWhenRealConnected: Bool = false
+    @Published public var startWhenNoRealDisplay: Bool = false
     @Published public var headlessSupported: Bool = true
     /// Set when an action fails; drives an alert in the configuration window.
     @Published public var alertMessage: String?
@@ -24,6 +26,8 @@ public final class SettingsModel: ObservableObject {
     public var setHeadless: ((Bool) -> Void)?
     /// Returns whether the operation actually succeeded.
     public var setLaunchAtLogin: ((Bool) -> Bool)?
+    public var setQuitWhenRealConnected: ((Bool) -> Bool)?
+    public var setStartWhenNoRealDisplay: ((Bool) -> Bool)?
 
     public init() {}
 
@@ -59,13 +63,47 @@ public final class SettingsModel: ObservableObject {
         return ok
     }
 
+    /// Auto-quit is enforced inside the running app, so saving the setting is
+    /// all that is needed. Rollback mirrors the launch-at-login behaviour.
+    @discardableResult
+    public func changeQuitWhenRealConnected(_ desired: Bool) -> Bool {
+        let ok = setQuitWhenRealConnected?(desired) ?? false
+        if ok {
+            quitWhenRealConnected = desired
+        } else {
+            if alertMessage == nil {
+                alertMessage = "Could not save the display automation setting."
+            }
+        }
+        return ok
+    }
+
+    /// Auto-start needs the watch LaunchAgent; the injected closure both saves
+    /// the setting and installs/removes that job, returning real success.
+    @discardableResult
+    public func changeStartWhenNoRealDisplay(_ desired: Bool) -> Bool {
+        let ok = setStartWhenNoRealDisplay?(desired) ?? false
+        if ok {
+            startWhenNoRealDisplay = desired
+        } else {
+            if alertMessage == nil {
+                alertMessage = "Could not install the display watch agent. Check permissions for ~/Library/LaunchAgents."
+            }
+        }
+        return ok
+    }
+
     /// Re-read the source of truth. Called after any menu-bar action so an open
     /// configuration window stays in sync without being closed/reopened.
     public func refresh(hidpi: Bool, headless: Bool, launchAtLogin: Bool,
-                        headlessSupported: Bool? = nil) {
+                        headlessSupported: Bool? = nil,
+                        quitWhenRealConnected: Bool? = nil,
+                        startWhenNoRealDisplay: Bool? = nil) {
         self.hidpi = hidpi
         self.headless = headless
         self.launchAtLogin = launchAtLogin
         if let headlessSupported { self.headlessSupported = headlessSupported }
+        if let quitWhenRealConnected { self.quitWhenRealConnected = quitWhenRealConnected }
+        if let startWhenNoRealDisplay { self.startWhenNoRealDisplay = startWhenNoRealDisplay }
     }
 }

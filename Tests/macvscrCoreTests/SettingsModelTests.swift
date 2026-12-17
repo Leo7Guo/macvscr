@@ -108,4 +108,31 @@ final class SettingsModelTests: XCTestCase {
 
         XCTAssertFalse(m.headlessSupported, "omitted param must not reset support flag")
     }
+
+    // MARK: Display automation
+
+    func testAutomationTogglesRollBackOnFailure() {
+        let m = SettingsModel()
+        m.setQuitWhenRealConnected = { _ in false }
+        m.setStartWhenNoRealDisplay = { _ in false }
+
+        XCTAssertFalse(m.changeQuitWhenRealConnected(true))
+        XCTAssertFalse(m.quitWhenRealConnected)
+        XCTAssertFalse(m.changeStartWhenNoRealDisplay(true))
+        XCTAssertFalse(m.startWhenNoRealDisplay)
+        XCTAssertNotNil(m.alertMessage)
+    }
+
+    func testRefreshPushesAutomationStates() {
+        let m = SettingsModel()
+        m.refresh(hidpi: true, headless: false, launchAtLogin: false,
+                  quitWhenRealConnected: true, startWhenNoRealDisplay: true)
+        XCTAssertTrue(m.quitWhenRealConnected)
+        XCTAssertTrue(m.startWhenNoRealDisplay)
+
+        // Omitted automation params must not silently reset the switches.
+        m.refresh(hidpi: true, headless: false, launchAtLogin: false)
+        XCTAssertTrue(m.quitWhenRealConnected)
+        XCTAssertTrue(m.startWhenNoRealDisplay)
+    }
 }

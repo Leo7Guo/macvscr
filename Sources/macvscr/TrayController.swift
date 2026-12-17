@@ -1,5 +1,6 @@
 import macvscrCore
 import AppKit
+import CoreGraphics
 import VSCBridge
 #if arch(arm64)
 import Darwin
@@ -35,6 +36,23 @@ final class TrayController: NSObject, NSMenuDelegate {
     /// Shared state behind the Configuration checkbox menu. Keeps the checkbox
     /// values and the menu-bar checkmarks in lockstep.
     private let settings = SettingsModel()
+
+    /// Display-driven automation switches (persisted in display-automation.json).
+    private var automation = DisplayAutomationStore.load()
+    /// Coalesces display-reconfiguration events; WindowServer needs a moment to
+    /// settle before the display list can be trusted.
+    private var automationCheck: DispatchWorkItem?
+    /// True between register and remove, so the terminate path cannot remove
+    /// the callback twice (quit() calls shutdown(), then willTerminate does).
+    private var automationObserving = false
+
+    /// CGDisplay callbacks carry an opaque refcon. Keep the closure in one
+    /// static place so registration and removal use the exact same pointer.
+    private static let reconfigCallback: CGDisplayReconfigurationCallBack = { _, _, refcon in
+        guard let refcon else { return }
+        Unmanaged<TrayController>.fromOpaque(refcon).takeUnretainedValue()
+            .scheduleAutomationCheck()
+    }
 
     /// Coalesces rapid preset picks so only the last requested mode is applied.
     private var pendingPresetSwitch: DispatchWorkItem?
@@ -150,6 +168,14 @@ final class TrayController: NSObject, NSMenuDelegate {
         }
         rebuildMenu()
 
+        // Watch display reconfiguration for the "real monitor plugged in"
+        // case. Registration happens after startup so our own virtual display
+        // appearing does not count as a physical one.
+        CGDisplayRegisterReconfigurationCallback(
+            Self.reconfigCallback, Unmanaged.passUnretained(self).toOpaque())
+        automationObserving = true
+        scheduleAutomationCheck(delay: 2)
+
         // Wire the shared settings model. The Configuration checkbox menu calls
         // these closures; a change immediately flows back to the menu-bar
         // checkmarks via syncSettings(). Each returns the resulting state so a
@@ -184,7 +210,49 @@ final class TrayController: NSObject, NSMenuDelegate {
             self.syncSettings()
             return ok
         }
+        settings.setQuitWhenRealConnected = { [weak self] value in
+            guard let self else { return false }
+            var next = self.automation
+            next.quitWhenRealConnected = value
+            let ok = DisplayAutomationStore.save(next)
+            if ok {
+                self.automation = next
+                if value { self.scheduleAutomationCheck(delay: 0.5) }
+            }
+            return ok
+        }
+        settings.setStartWhenNoRealDisplay = { [weak self] value in
+            guard let self else { return false }
+            var next = self.automation
+            next.startWhenNoRealDisplay = value
+            let saved = DisplayAutomationStore.save(next)
+            guard saved else { return false }
+            if value {
+                guard let program = self.stableWatchProgram() else { return false }
+                guard DisplayWatchAgent.setEnabled(true, program: program) else { return false }
+            } else {
+                // Removing the job is best-effort; a stale job would keep
+                // restarting macvscr, so only report success after bootout.
+                // Disabling does not need to refresh the stable binary.
+                guard DisplayWatchAgent.setEnabled(
+                    false, program: LaunchAtLogin.stableBinaryURL().path) else { return false }
+            }
+            self.automation = next
+            return true
+        }
         syncSettings()
+
+        // If the setting file was edited by hand (or an older build left it
+        // on), reconcile the watch job at startup instead of silently doing
+        // nothing until the user toggles the checkbox.
+        if automation.startWhenNoRealDisplay, !DisplayWatchAgent.isEnabled(),
+           let program = stableWatchProgram() {
+            if DisplayWatchAgent.setEnabled(true, program: program) {
+                displayLog.info("auto.watch.installed reason=setting_without_agent")
+            } else {
+                displayLog.error("auto.watch.install.failed reason=startup_reconcile")
+            }
+        }
 
         // Keep the tray in sync with user-managed presets, and expose the live
         // config + apply path to the management window.
@@ -221,7 +289,39 @@ final class TrayController: NSObject, NSMenuDelegate {
     private func syncSettings() {
         settings.refresh(hidpi: hidpi, headless: headless,
                          launchAtLogin: LaunchAtLogin.isEnabled(),
-                         headlessSupported: VirtualDisplay.headlessSupported)
+                         headlessSupported: VirtualDisplay.headlessSupported,
+                         quitWhenRealConnected: automation.quitWhenRealConnected,
+                         startWhenNoRealDisplay: automation.startWhenNoRealDisplay)
+    }
+
+    /// Stable binary for the watch LaunchAgent. Also refreshes the copy in
+    /// ~/.macvscr so a newly built app does not leave the job on old code.
+    private func stableWatchProgram() -> String? {
+        LaunchAtLogin.ensureStableApp()
+    }
+
+    // MARK: Display-driven automation
+
+    /// Called from CGDisplayReconfigurationCallback and once at startup.
+    /// Coalesced because a single plug/unplug generates several notifications
+    /// and WindowServer's display list settles over the next second or so.
+    private func scheduleAutomationCheck(delay: TimeInterval = 1.5) {
+        automationCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.automationCheck = nil
+            self.automation = DisplayAutomationStore.load()
+            guard self.automation.quitWhenRealConnected else { return }
+            guard let hasReal = DisplayPresenceBridge.hasRealDisplay(), hasReal else {
+                displayLog.info("auto.quit.skip reason=no_real_display_or_unknown")
+                return
+            }
+            displayLog.info("auto.quit reason=real_display_connected action=terminate")
+            self.shutdown()
+            NSApp.terminate(nil)
+        }
+        automationCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     // MARK: Menu
@@ -330,7 +430,9 @@ final class TrayController: NSObject, NSMenuDelegate {
             hidpi: hidpi,
             headless: headless,
             launch: LaunchAtLogin.isEnabled(),
-            headlessSupported: VirtualDisplay.headlessSupported)
+            headlessSupported: VirtualDisplay.headlessSupported,
+            quitWhenRealConnected: automation.quitWhenRealConnected,
+            startWhenNoRealDisplay: automation.startWhenNoRealDisplay)
 
         view.onHiDPI = { [weak self] value in
             guard let self else { return !value }
@@ -346,6 +448,14 @@ final class TrayController: NSObject, NSMenuDelegate {
             guard let self else { return !value }
             let ok = self.settings.changeLaunchAtLogin(value)
             return ok ? self.settings.launchAtLogin : !value
+        }
+        view.onQuitWhenRealConnected = { [weak self] value in
+            guard let self else { return !value }
+            return self.settings.changeQuitWhenRealConnected(value)
+        }
+        view.onStartWhenNoRealDisplay = { [weak self] value in
+            guard let self else { return !value }
+            return self.settings.changeStartWhenNoRealDisplay(value)
         }
 
         let item = NSMenuItem()
@@ -947,6 +1057,13 @@ final class TrayController: NSObject, NSMenuDelegate {
     func shutdown() {
         pendingPresetSwitch?.cancel()
         pendingPresetSwitch = nil
+        automationCheck?.cancel()
+        automationCheck = nil
+        if automationObserving {
+            CGDisplayRemoveReconfigurationCallback(
+                Self.reconfigCallback, Unmanaged.passUnretained(self).toOpaque())
+            automationObserving = false
+        }
         display.shutdown()
         try? FileManager.default.removeItem(at: Self.startupMarkerURL)
     }

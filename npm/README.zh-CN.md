@@ -86,7 +86,7 @@ npm 包装脚本会把参数原样透传给 Swift 二进制，`run` 与 `setup` 
 - `1200×960 @2x · 5:4`、`1000×1000 @2x · 1:1` → 内置预设（物理分别为 2400×1920、2000×2000）
 - `1280×800 @2x · 16:10` → 13 寸 MacBook Retina 原生规格（物理 2560×1600）
 - `2560×1080 @2x · 43:18` → 超宽预设（物理 5120×2160）
-- `1/3UW` = `852×1018 @2x`、`1/2UW` = `960×768 @2x` → 内置竖屏预设，适配远程桌面窗口
+- `UW` = `2560×1080 @2x`（完整超宽屏）、`1/3UW` = `852×1005 @2x`、`1/2UW` = `960×754 @2x` → 内置竖屏预设，适配远程桌面窗口
 
 托盘头部同时显示逻辑尺寸和物理尺寸，避免混淆。若目标物理尺寸超过显卡上限（4096×2304，例如 Intel UHD 630），程序会在发起任何显示事务之前拒绝切换，当前屏幕保持不变。
 
@@ -96,10 +96,10 @@ npm 包装脚本会把参数原样透传给 Swift 二进制，`run` 与 `setup` 
 
 | 菜单项 | 作用 |
 |---|---|
-| **分辨率（Resolution）** | 随代码分发的内置预设，前三项为 **MBP**（1280×800 @2x）、**1/3UW**、**1/2UW**；选中即应用，之后的改动会记入 `config.json`。 |
+| **分辨率（Resolution）** | 随代码分发的内置预设，前四项为 **MBP**（1280×800 @2x）、**UW**、**1/3UW**、**1/2UW**；选中即应用，之后的改动会记入 `config.json`。 |
 | **宽度 / 高度 / 宽高比** | 快捷列表 + **Custom…** 输入框；宽、高、比例联动（宽度为主轴）。 |
 | **缩放（DPI）** | 100–400% 缩放，仅在 HiDPI 开启时出现。 |
-| **配置（Config）** | HiDPI、Headless、登录时启动三个复选框；**刷新率 ▸**（30/60/120 Hz）；**显示器黑白名单 ▸**（逐屏角色、全部恢复为自动）；**语言 ▸**（跟随系统 / 简体中文 / English）。 |
+| **配置（Config）** | HiDPI、Headless、登录时启动、接入真实显示器时退出、无真实显示器时启动五个复选框；**刷新率 ▸**（30/60/120 Hz）；**显示器黑白名单 ▸**（逐屏角色、全部恢复为自动）；**语言 ▸**（跟随系统 / 简体中文 / English）。 |
 | **内建显示器（Built-in Display）** | 断开 / 重新连接本机内屏；没有内屏的机型会置灰并标注「未检测到」。 |
 | **退出（Quit）** | 移除虚拟显示器并退出。 |
 
@@ -107,12 +107,34 @@ HiDPI 与 Headless 切换后菜单会关闭，登录时启动开关则保持菜�
 
 **登录时启动**用于安装 / 移除 `~/Library/LaunchAgents/npm.macvscr.plist`，指向稳定的 `~/.macvscr/macvscr.app`。它在**下次登录**时生效，不影响当前运行的实例。plist 里不写任何分辨率参数，应用启动时会从 `config.json` 恢复上次配置；这与 `macvscr setup` 安装的登录服务等价，菜单开关与命令行共用一个 label 和同一份状态。
 
+### 按显示器连接状态自动退出 / 启动
+
+配置菜单里新增两个开关，默认都关闭：
+
+| 开关 | 行为 |
+|---|---|
+| **接入真实显示器时退出** | 正在运行的 macvscr 收到显示器重配置事件后，延迟约 1.5 秒确认；若存在真实显示器，就释放虚拟显示器并正常退出（菜单栏图标消失）。 |
+| **无真实显示器时启动** | 安装 `~/Library/LaunchAgents/npm.macvscr-display-watch.plist`，每 30 秒执行一次 `macvscr display watch`：没有真实显示器且单实例锁空闲时启动 macvscr。进程常驻的只有 launchd，watch 本身是短命命令。 |
+
+「真实显示器」的判定：**非虚拟屏、非内建屏、当前活动、且显示策略角色为 `白名单 · 正常显示`**。HDMI 诱骗器默认归到「仅镜像」，不会触发退出；内建屏被排除，否则笔记本上永远无法自动启动。想让某块诱骗器也算真实屏，可在 **显示器黑白名单 ▸** 里把它改成白名单。
+
+两个开关互相独立：只想「接屏就退」不必装 watch agent；只想「拔屏就开」也不会自动退出。开关状态保存在 `~/.macvscr/display-automation.json`。`macvscr stop` 之后，如果自动启动开着，watch agent 会在下一个 30 秒周期内把 macvscr 拉起来；彻底不想要就先关掉开关或执行 `macvscr uninstall`（会同时移除 watch 任务）。
+
+排查分类结果可以直接跑：
+
+```bash
+macvscr display presence   # 列出每块在线显示器的判定与最终 real 列表
+macvscr display watch      # 手动执行一次 watch 检查
+```
+
 ### 内建显示器控制（合并自上游 v0.6.0）
 
 ```bash
-macvscr display status   # 查看连接状态和显示器 ID
-macvscr display off      # 断开内建显示器
-macvscr display on       # 重新连接
+macvscr display status    # 查看连接状态和显示器 ID
+macvscr display off       # 断开内建显示器
+macvscr display on        # 重新连接
+macvscr display presence  # 查看自动化用的显示器分类
+macvscr display watch     # 执行一次自动启动检查
 ```
 
 托盘菜单里的 **内建显示器** 项作用相同。只有本机还留有另一块活动显示器时才允许断开——macvscr 的虚拟显示器就满足条件，因此远程屏幕共享时不必再接实体显示器。显示器 ID 会保存在 `~/Library/Application Support/macvscr/built-in-display.json`，CLI 退出后仍可用 `on` 恢复。内屏断开期间菜单项保持可用以便重新点亮；没有内屏的 Mac（如 Mac mini）会置灰为 **内建显示器（未检测到）**，`display status` 输出 `Built-in display not detected.`。该操作使用当前用户会话的显示配置，实际行为取决于 Mac 机型与 macOS 版本。
@@ -157,7 +179,9 @@ HiDPI 虚拟屏在 60 Hz 下，屏幕捕获 + 软件编码开销很大，远程�
 | `~/.macvscr/display-policy.json` | 逐屏的白名单 / 仅镜像 / 黑名单覆盖规则。 |
 | `~/.macvscr/instance.lock` | 单实例锁，进程退出时自动释放。 |
 | `~/.macvscr/macvscr.app` | `setup` / 登录自启安装的稳定 `.app` 包。 |
+| `~/.macvscr/display-automation.json` | 两个按显示器连接状态自动退出 / 启动的开关。 |
 | `~/Library/LaunchAgents/npm.macvscr.plist` | 用户级登录自启服务。 |
+| `~/Library/LaunchAgents/npm.macvscr-display-watch.plist` | 可选：每 30 秒检查一次「无真实显示器则启动」。 |
 | `~/Library/Application Support/macvscr/built-in-display.json` | 保存的内建显示器 ID，供 `macvscr display on` 重新连接。 |
 
 完全卸载：`macvscr uninstall`（删除 LaunchAgent、`~/.macvscr/` 与 shell alias）。
@@ -171,7 +195,7 @@ HiDPI 虚拟屏在 60 Hz 下，屏幕捕获 + 软件编码开销很大，远程�
 - **HiDPI 修复**：`1x ↔ 2x` 可靠切换、密度变化时重建模式族、托盘标签与实际密度严格一致、倍率后缀统一为大写 `@2X`。
 - **启动提速**：消除启动期间无效显示事务，18 s → 4.58 s。
 - **显示器策略**：基于 EDID 的白名单 / 仅镜像 / 黑名单角色，配套 **显示器黑白名单** 菜单。
-- **内置分辨率预设**：前三项为 `MBP` / `1/3UW` / `1/2UW`，完整简体中文 / English 本地化与语言切换。
+- **内置分辨率预设**：前四项为 `MBP` / `1/3UW` / `1/2UW`，完整简体中文 / English 本地化与语言切换。
 - **Intel x86_64 支持**、自定义 DPI（100–400%）、刷新率控制，以及可复现的远程桌面帧率基准。
 - 补齐单元测试（`swift test`）与调查文档。
 - **合并上游 v0.6.0**：内建显示器通断控制（`macvscr display status\|off\|on` + 托盘菜单项），以及配套的 CI 冒烟测试。

@@ -24,6 +24,8 @@ const path = require('path');
 const PKG = 'macvscr';          // npm package name (== command name)
 const CMD = 'macvscr';
 const LABEL = 'npm.macvscr';
+// Short-lived StartInterval job for "start when no real display" automation.
+const WATCH_LABEL = 'npm.macvscr-display-watch';
 // Native binary is architecture-specific: both arm64 and x86_64 are shipped.
 const ARCH = process.arch === 'arm64' ? 'arm64'
     : process.arch === 'x64' ? 'x64'
@@ -31,6 +33,7 @@ const ARCH = process.arch === 'arm64' ? 'arm64'
 const BIN = ARCH ? path.join(__dirname, '..', 'binaries', `macvscr-darwin-${ARCH}`) : null;
 const AGENT_DIR = path.join(os.homedir(), 'Library', 'LaunchAgents');
 const PLIST = path.join(AGENT_DIR, `${LABEL}.plist`);
+const WATCH_PLIST = path.join(AGENT_DIR, `${WATCH_LABEL}.plist`);
 const STABLE_DIR = path.join(os.homedir(), '.macvscr');
 // The stable install is a real .app bundle so Finder / Force Quit / Activity
 // Monitor show the custom icon. The LaunchAgent runs the binary inside it.
@@ -288,6 +291,10 @@ function setup(args) {
 
 function uninstall() {
   if (isLoaded()) sh('launchctl', ['bootout', serviceTarget]);
+  // Remove the display-watch job too, otherwise it keeps polling a binary
+  // that no longer exists every 30 seconds.
+  sh('launchctl', ['bootout', `gui/${uid}/${WATCH_LABEL}`]);
+  if (fs.existsSync(WATCH_PLIST)) fs.unlinkSync(WATCH_PLIST);
   if (fs.existsSync(PLIST)) fs.unlinkSync(PLIST);
   if (fs.existsSync(STABLE_DIR)) fs.rmSync(STABLE_DIR, { recursive: true, force: true });
   removeAlias();
@@ -403,6 +410,7 @@ function printHelp() {
   console.log(`  ${C.cyan('macvscr restart')}       ${hint('restart the service')}`);
   console.log(`  ${C.cyan('macvscr uninstall')}     ${hint('full teardown (service + ~/.macvscr + shell alias)')}`);
   console.log(`  ${C.cyan('macvscr display status|off|on')} ${hint('inspect or control the built-in display')}`);
+  console.log(`  ${C.cyan('macvscr display watch')}      ${hint('one-shot display check (used by the auto-start agent)')}`);
   console.log('');
   console.log(hint('A menu-bar app needs your GUI session, so it starts at LOGIN, not boot.'));
 }

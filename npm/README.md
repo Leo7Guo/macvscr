@@ -86,7 +86,7 @@ Everything you type and see is in **logical pixels**; HiDPI doubles the physical
 - `1200×960 @2x · 5:4`, `1000×1000 @2x · 1:1` → built-in presets (physical 2400×1920, 2000×2000)
 - `1280×800 @2x · 16:10` → 13-inch MacBook Retina spec (physical 2560×1600)
 - `2560×1080 @2x · 43:18` → ultrawide preset (physical 5120×2160)
-- `1/3UW` = `852×1018 @2x`, `1/2UW` = `960×768 @2x` → built-in portrait presets sized for remote-desktop windows
+- `UW` = `2560×1080 @2x` (full ultra-wide), `1/3UW` = `852×1005 @2x`, `1/2UW` = `960×754 @2x` → built-in portrait presets sized for remote-desktop windows
 
 The tray header shows both the logical and the physical size, so they are never confused. A geometry whose physical size exceeds the GPU ceiling (4096×2304, e.g. Intel UHD 630) is rejected before any display transaction and the current screen is left untouched.
 
@@ -96,10 +96,10 @@ Click the display icon to reach:
 
 | Item | What it does |
 |---|---|
-| **Resolution** | Built-in presets shipped with the code, led by **MBP** (1280×800 @2x), **1/3UW** and **1/2UW**. Pick one to apply; later changes are remembered in `config.json`. |
+| **Resolution** | Built-in presets shipped with the code, led by **MBP** (1280×800 @2x), **UW**, **1/3UW** and **1/2UW**. Pick one to apply; later changes are remembered in `config.json`. |
 | **Width / Height / Aspect** | Quick-pick lists plus **Custom…** dialogs. Width, height and ratio stay linked (width is the master axis). |
 | **DPI** | 100–400% backing scale, only shown while HiDPI is on. |
-| **Config** | HiDPI, Headless and Launch at Login checkboxes; **Refresh rate ▸** (30/60/120 Hz); **Displays ▸** (per-screen roles, **Restore All to Auto**); **Language ▸** (Follow System / 简体中文 / English). |
+| **Config** | HiDPI, Headless, Launch at Login, Quit when real display connects and Start when no real display checkboxes; **Refresh rate ▸** (30/60/120 Hz); **Displays ▸** (per-screen roles, **Restore All to Auto**); **Language ▸** (Follow System / 简体中文 / English). |
 | **Built-in Display** | Disconnect / reconnect the Mac's internal panel. Disabled and marked *Not Detected* on Macs without one. |
 | **Quit** | Removes the virtual display and exits. |
 
@@ -107,12 +107,34 @@ HiDPI and Headless toggles close the menu after applying; the Launch at Login sw
 
 **Launch at Login** installs/removes `~/Library/LaunchAgents/npm.macvscr.plist`, pointing at the stable `~/.macvscr/macvscr.app`. It takes effect at your **next login** and does not touch the running instance. The plist carries no resolution flags: the app restores the last config from `config.json`. It is equivalent to `macvscr setup` — menu and CLI share one label and one state.
 
+### Auto quit / auto start by display presence
+
+Two new Config switches, both off by default:
+
+| Switch | Behaviour |
+|---|---|
+| **Quit when real display connects** | On a display reconfiguration event, the running app waits ~1.5 s for WindowServer to settle, then releases the virtual display and exits cleanly if a real display is present. |
+| **Start when no real display** | Installs `~/Library/LaunchAgents/npm.macvscr-display-watch.plist`, which runs `macvscr display watch` every 30 seconds. If no real display is present and the instance lock is free, it starts macvscr. Only launchd stays resident; the watch command is short-lived. |
+
+A display counts as *real* when it is **active, non-virtual, non-built-in, and assigned the `Whitelist · normal` role**. HDMI dummy plugs default to `Blacklist · mirror only` and do not trigger a quit; the internal panel is excluded, otherwise a laptop could never auto-start. To make a dummy plug count, assign it `Whitelist · normal` in **Displays ▸**.
+
+The switches are independent: you can have "quit on connect" without a watch agent, or "start on disconnect" without auto-quit. State lives in `~/.macvscr/display-automation.json`. After `macvscr stop`, an enabled watch agent will bring macvscr back within 30 seconds — turn the switch off or run `macvscr uninstall` (which also removes the watch job) if you want it to stay stopped.
+
+To inspect the decision:
+
+```bash
+macvscr display presence   # classify every online display and print the real list
+macvscr display watch      # run one watch check manually
+```
+
 ### Built-in display control (upstream v0.6.0)
 
 ```bash
-macvscr display status   # connection state and display ID
-macvscr display off      # disconnect the built-in panel
-macvscr display on       # reconnect it
+macvscr display status    # connection state and display ID
+macvscr display off       # disconnect the built-in panel
+macvscr display on        # reconnect it
+macvscr display presence  # show automation classification
+macvscr display watch     # run one auto-start check
 ```
 
 The **Built-in Display** tray item does the same thing. Disconnect is allowed only while another active display remains — macvscr's virtual display counts, so no second physical monitor is needed for Screen Sharing. The display ID is saved in `~/Library/Application Support/macvscr/built-in-display.json`, so `on` can restore a disconnected panel after the CLI exits. While the panel is disconnected the item stays enabled for reconnect; on a Mac with no internal panel (e.g. a Mac mini) it is disabled as **Built-in Display (Not Detected)** and `display status` reports `Built-in display not detected.` The change is session-scoped and may depend on the Mac model and macOS version.
@@ -157,7 +179,9 @@ All state lives in your home directory:
 | `~/.macvscr/display-policy.json` | Per-display whitelist / mirror / blacklist overrides. |
 | `~/.macvscr/instance.lock` | Single-instance lock; released automatically on exit. |
 | `~/.macvscr/macvscr.app` | Stable `.app` bundle installed by `setup` / Launch at Login. |
+| `~/.macvscr/display-automation.json` | Two display-presence automation switches. |
 | `~/Library/LaunchAgents/npm.macvscr.plist` | User login agent. |
+| `~/Library/LaunchAgents/npm.macvscr-display-watch.plist` | Optional 5-second "start when no real display" poll. |
 | `~/Library/Application Support/macvscr/built-in-display.json` | Saved built-in display ID, used by `macvscr display on` to reconnect. |
 
 Full teardown: `macvscr uninstall` (removes the LaunchAgent, `~/.macvscr/` and the shell alias).

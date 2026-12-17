@@ -7,7 +7,16 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 // `macvscr display <status|off|on>` is a non-GUI command. Handle it before the
 // instance lock so it works while the menu-bar app is already running.
 if arguments.first == "display" {
-    exit(BuiltInDisplayCommand.run(Array(arguments.dropFirst())))
+    let sub = Array(arguments.dropFirst())
+    // `display watch` is the short-lived LaunchAgent worker. Like `status`,
+    // it must work without the instance lock (macvscr may be closed).
+    if sub.first == "watch" {
+        exit(DisplayWatchCommand.run())
+    }
+    if sub.first == "presence" {
+        exit(DisplayWatchCommand.presence())
+    }
+    exit(BuiltInDisplayCommand.run(sub))
 }
 // Help must still work while another instance owns the tray: handle it before
 // the instance lock, otherwise `--help` exits with "already running".
