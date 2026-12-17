@@ -89,7 +89,10 @@ final class DisplayRecoveryTests: XCTestCase {
             physicalHeight: 1080))
         XCTAssertTrue(DisplayRecovery.fitsHardware(
             physicalWidth: 3840, physicalHeight: 2160),
-            "4K fits; only above 4096×2304 must be refused")
+            "4K fits; only above 5120×2304 must be refused")
+        XCTAssertTrue(DisplayRecovery.fitsHardware(
+            physicalWidth: 5120, physicalHeight: 2160),
+            "UW (2560×1080 @2x) must now be admitted")
     }
 
     func testStartupFallbackKeepsLogicalSizeWithoutSilentShrink() {

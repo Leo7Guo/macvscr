@@ -35,6 +35,7 @@ public final class VirtualDisplay {
     /// preset up to 1280x1000 logical.
     private static let commonModes: [(UInt32, UInt32)] = [
         (2560, 1600),   // 1280x800 @2x (MBP)
+        (5120, 2160),   // 2560x1080 @2x (UW)
         (1920, 1508),   // 960x754  @2x (1/2UW)
         (1704, 2010),   // 852x1005 @2x (1/3UW)
         (2560, 1440),   // 1280x720 @2x

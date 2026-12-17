@@ -51,12 +51,15 @@ public enum DisplayRecovery {
     /// Total time budget spent trying to register the requested (HiDPI) mode.
     public static let budget: TimeInterval = 60
 
-    /// Conservative physical-pixel ceiling of the host GPU. Mac mini 8,1
-    /// (Intel UHD 630) tops out at 4096×2304; a larger virtual descriptor
-    /// (e.g. 3440×1440 @2x = 6880×2880) makes WindowServer assert inside
-    /// `reconfigureDisplays()` and spins the CPU. Configs above this must be
-    /// rejected BEFORE any display transaction is issued.
-    public static let maxPhysicalWidth: UInt32 = 4096
+    /// Physical-pixel ceiling of the host GPU. Intel UHD 630 (Mac mini 8,1)
+    /// exposes native modes up to 5120×2160 (the host 5K panel), so the old
+    /// 4096-wide cap wrongly rejected UW (2560×1080 @2x = 5120×2160). Keep
+    /// the width at 5120 and height at 2304: this admits UW but still blocks
+    /// oversized descriptors (e.g. 3440×1440 @2x = 6880×2880, and
+    /// 2560×1440 @2x = 5120×2880) that made WindowServer assert inside
+    /// `reconfigureDisplays()` and spin the CPU. Reject above this BEFORE any
+    /// display transaction is issued.
+    public static let maxPhysicalWidth: UInt32 = 5120
     public static let maxPhysicalHeight: UInt32 = 2304
 
     public static func fitsHardware(physicalWidth: UInt32, physicalHeight: UInt32) -> Bool {

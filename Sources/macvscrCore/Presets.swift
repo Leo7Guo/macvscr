@@ -31,11 +31,13 @@ public struct Preset: Equatable {
 
     /// Short display name used when the preset is migrated into the editable
     /// library. Every row is a favourite; there is no pinned/special entry.
-    /// `mb13` and the two UW portrait families carry explicit names; all other
-    /// rows fall back to the reduced aspect ratio.
+    /// `mb13`, `uw` (full 2560×1080 @2x panel) and the two UW portrait
+    /// families carry explicit names; all other rows fall back to the
+    /// reduced aspect ratio.
     public var name: String {
         switch key {
         case "mb13":  return "MBP"
+        case "uw":    return "UW"
         case "uw13":  return "1/3UW"
         case "uw12":  return "1/2UW"
         default:      return aspectLabel
@@ -48,12 +50,16 @@ public struct Preset: Equatable {
 }
 
 public enum Presets {
-    /// Built-in resolutions, in tray-menu order. The first three are the
-    /// remote-desktop favourites: 1280×800 (13" MacBook), 1/3UW and 1/2UW.
+    /// Built-in resolutions, in tray-menu order. The first four are the
+    /// remote-desktop favourites: 1280×800 (13" MacBook), UW (full 21:9
+    /// panel), 1/3UW and 1/2UW.
     /// This list is the single source of truth for the menu — it ships with
     /// the code and never depends on `~/.macvscr/presets.json`.
     public static let all: [Preset] = [
         Preset(key: "mb13",    physicalWidth: 2560, physicalHeight: 1600, hidpi: true,  tail: ""),
+        // Full ultra-wide panel, matching a 2560×1080 @2x desktop (5120×2160
+        // physical) — the size of the host Mac display.
+        Preset(key: "uw",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
         // UW portrait families sized for remote-desktop windows (Portrait 1/3
         // and 1/2 of a 16:9 landscape). Logical @2x geometry:
         //   1/3UW → 852×1005, 1/2UW → 960×754.
@@ -69,7 +75,6 @@ public enum Presets {
         Preset(key: "uw3840",  physicalWidth: 3840, physicalHeight: 1600, hidpi: false, tail: "· UW"),
         Preset(key: "sq1200",  physicalWidth: 2400, physicalHeight: 1920, hidpi: true,  tail: "· 5:4"),
         Preset(key: "sq1000",  physicalWidth: 2000, physicalHeight: 2000, hidpi: true,  tail: "· 1:1"),
-        Preset(key: "uw2560",      physicalWidth: 5120, physicalHeight: 2160, hidpi: true,  tail: "· UW"),
     ]
 
     /// Logical pixel widths offered in the "宽度" submenu.

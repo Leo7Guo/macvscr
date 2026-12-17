@@ -103,6 +103,17 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(oneX.menuLabel, "16:9 • 1920x1080")
     }
 
+    func testUWPresetExists() {
+        guard let uw = Presets.find(key: "uw") else { return XCTFail("UW preset missing") }
+        XCTAssertEqual(uw.name, "UW")
+        XCTAssertEqual(uw.logicalWidth, 2560)
+        XCTAssertEqual(uw.logicalHeight, 1080)
+        XCTAssertEqual(uw.physicalWidth, 5120)
+        XCTAssertEqual(uw.physicalHeight, 2160)
+        XCTAssertTrue(uw.hidpi)
+        XCTAssertEqual(uw.menuLabel, "UW • 2560x1080 @2X")
+    }
+
     func testUWPortraitPresetsExistWithStableNames() {
         guard let third = Presets.find(key: "uw13") else { return XCTFail("1/3UW preset missing") }
         XCTAssertEqual(third.name, "1/3UW")
@@ -128,7 +139,7 @@ final class PresetsTests: XCTestCase {
     /// "Custom Preset N" prefix (those came from stale presets.json files).
     func testBuiltinOrderStartsWithRemoteFavourites() {
         let names = Presets.defaultPresets.map(\.name)
-        XCTAssertEqual(Array(names.prefix(3)), ["MBP", "1/3UW", "1/2UW"])
+        XCTAssertEqual(Array(names.prefix(4)), ["MBP", "UW", "1/3UW", "1/2UW"])
         XCTAssertEqual(Presets.defaultPresets[0].logicalWidth, 1280)
         XCTAssertEqual(Presets.defaultPresets[0].logicalHeight, 800)
     }
@@ -141,18 +152,18 @@ final class PresetsTests: XCTestCase {
     }
 
     func testUW2560PresetExists() {
-        XCTAssertNotNil(Presets.find(key: "uw2560"), "2560×1080 @2x preset missing")
+        XCTAssertNotNil(Presets.find(key: "uw"), "2560×1080 @2x UW preset missing")
     }
 
     func testUW2560Geometry() {
-        guard let p = Presets.find(key: "uw2560") else { return XCTFail() }
+        guard let p = Presets.find(key: "uw") else { return XCTFail() }
         // 5120×2160 physical @2x → 2560×1080 logical workspace.
         XCTAssertEqual(p.physicalWidth, 5120)
         XCTAssertEqual(p.physicalHeight, 2160)
         XCTAssertEqual(p.logicalWidth, 2560)
         XCTAssertEqual(p.logicalHeight, 1080)
         XCTAssertTrue(p.hidpi)
-        XCTAssertEqual(p.menuLabel, "64:27 • 2560x1080 @2X")
+        XCTAssertEqual(p.menuLabel, "UW • 2560x1080 @2X")
         let aspect = Geometry.aspectFrom(width: p.logicalWidth, height: p.logicalHeight)
         XCTAssertEqual(aspect, .custom(factor: 2560.0 / 1080.0))
         XCTAssertEqual(Geometry.height(forWidth: 2560, aspect: aspect), 1080)
